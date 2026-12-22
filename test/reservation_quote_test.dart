@@ -1,4 +1,12 @@
+import 'dart:async';
+
+import 'package:bitirme_app/dev/booking_preparation_preview.dart';
+import 'package:bitirme_app/features/auth/auth_session_controller.dart';
 import 'package:bitirme_app/features/reservations/data/reservation_quote.dart';
+import 'package:bitirme_app/features/reservations/reservation_checkout_screen.dart';
+import 'package:bitirme_app/features/reservations/reservation_confirmation_coordinator.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _requestId = 'b7100000-0000-4000-8000-000000000001';
@@ -16,7 +24,152 @@ final _selection = ReservationQuoteRequest(
   extraServiceIds: [_extraId],
 );
 
+class _Session extends ChangeNotifier implements AuthSessionController {
+  @override
+  String get signedInUserId => 'test-owner';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Confirmation extends Fake implements ReservationConfirmationCoordinator {
+  final requests = <(String, bool)>[];
+  @override
+  Future<ReservationConfirmationUpdate> submit(
+    String quoteId, {
+    required bool acknowledgeNoCustomerCancellation,
+  }) {
+    requests.add((quoteId, acknowledgeNoCustomerCancellation));
+    return Completer<ReservationConfirmationUpdate>().future;
+  }
+}
+
 void main() {
+  testWidgets('local price examples reset approval when the total changes', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('tr'),
+        supportedLocales: [Locale('tr')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Scaffold(body: BookingPreparationPreviewEntry()),
+      ),
+    );
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Fiyat değişimini dene');
+    final button = find.widgetWithText(FilledButton, 'Onayı dene');
+    bool enabled() => tester.widget<FilledButton>(button).onPressed != null;
+    expect(find.text('Önceki toplam 4.800,00 TL'), findsOneWidget);
+    expect(find.text('200,00 TL arttı'), findsOneWidget);
+    expect(enabled(), isFalse);
+    await tap('5.000,00 TL tutarını onaylıyorum.');
+    expect(enabled(), isTrue);
+    await tap('Düşüş');
+    expect(enabled(), isFalse);
+    await tap('4.600,00 TL tutarını onaylıyorum.');
+    await tap('Onayı dene');
+    expect(
+      find.text('4.600,00 TL onaylandı. Rezervasyon oluşturulmadı.'),
+      findsOneWidget,
+    );
+    await tap('Aynı fiyat');
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(enabled(), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (previous, notice, cannotCancel) in const [
+    (410000, '200,00 TL arttı', false),
+    (450000, '200,00 TL azaldı', true),
+    (430000, null, false),
+    (null, null, true),
+  ]) {
+    testWidgets(
+      'checkout approvals for previous total $previous and cancellation restriction $cannotCancel',
+      (tester) async {
+        final session = _Session();
+        addTearDown(session.dispose);
+        final confirmation = _Confirmation();
+        final row = _example();
+        if (cannotCancel) {
+          row['createdAt'] = '2026-12-05T08:00:01Z';
+          row['validUntil'] = '2026-12-05T08:10:01Z';
+          (row['customerCancellation']
+                  as Map<
+                    String,
+                    dynamic
+                  >)['requiresNoCancellationAcknowledgement'] =
+              true;
+        }
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('tr'),
+            supportedLocales: const [Locale('tr')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            home: ReservationCheckoutScreen(
+              session: session,
+              coordinator: confirmation,
+              ownerId: session.signedInUserId,
+              previousTotalKurus: previous,
+              loadQuote: () async => _read(row),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(
+          FilledButton,
+          'Rezervasyonu kesinleştir',
+        );
+        bool enabled() => tester.widget<FilledButton>(button).onPressed != null;
+        Future<void> tap(Finder target) async {
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        final price = find.text('4.300,00 TL tutarını onaylıyorum.');
+        if (notice != null) {
+          expect(find.text(notice), findsOneWidget);
+          expect(enabled(), isFalse);
+          await tap(button);
+          expect(confirmation.requests, isEmpty);
+          await tap(price);
+          expect(enabled(), !cannotCancel);
+          await tap(price);
+          expect(enabled(), isFalse);
+          await tap(price);
+        } else {
+          expect(price, findsNothing);
+        }
+        if (cannotCancel) {
+          expect(enabled(), isFalse);
+          await tap(
+            find.text(
+              'Bu rezervasyonu müşteri olarak iptal edemeyeceğimi anladım.',
+            ),
+          );
+        }
+        expect(enabled(), isTrue);
+        expect(confirmation.requests, isEmpty);
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+        await tester.pump();
+        expect(confirmation.requests, [(_quoteId, cannotCancel)]);
+      },
+    );
+  }
+
   test('reads the confirmed selection across midnight and its complete price breakdown', () {
     final quote = _read(_example());
     expect(quote.id, _quoteId);

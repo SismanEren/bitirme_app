@@ -5,18 +5,13 @@ import 'package:provider/provider.dart';
 
 import '../../design/celebration_theme.dart';
 import 'data/venue_catalog_repository.dart';
-import 'venue_ai_search_probe_dialog.dart';
+import 'smart_search_screen.dart';
 import 'venue_catalog_view_model.dart';
 import 'venue_format.dart';
 
 class VenueCatalogFilterForm extends StatefulWidget {
-  const VenueCatalogFilterForm({
-    super.key,
-    this.enableAiSearchProbe = false,
-    this.initialDraft,
-  });
+  const VenueCatalogFilterForm({super.key, this.initialDraft});
 
-  final bool enableAiSearchProbe;
   final VenueSearchDraft? initialDraft;
 
   @override
@@ -142,9 +137,9 @@ class _VenueCatalogFilterFormState extends State<VenueCatalogFilterForm> {
     });
   }
 
-  Future<void> _reviewAiExample() async {
+  Future<void> _openSmartSearch() async {
     FocusScope.of(context).unfocus();
-    final draft = await showVenueAiSearchProbe(context);
+    final draft = await showSmartSearch(context);
     if (!mounted || draft == null) return;
 
     setState(() => _fillDraft(draft));
@@ -306,10 +301,8 @@ class _VenueCatalogFilterFormState extends State<VenueCatalogFilterForm> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (widget.enableAiSearchProbe) ...[
-                        SmartSearchEntry(onTap: _reviewAiExample),
-                        const SizedBox(height: 16),
-                      ],
+                      SmartSearchEntry(onTap: _openSmartSearch),
+                      const SizedBox(height: 16),
                       TextFormField(
                         controller: _peopleInput,
                         keyboardType: TextInputType.number,

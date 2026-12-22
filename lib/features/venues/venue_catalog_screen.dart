@@ -9,7 +9,7 @@ import '../../design/feedback_components.dart';
 import '../../dev/ak37_screen.dart';
 import 'data/venue_catalog_repository.dart';
 import 'data/gemini_search.dart';
-import 'venue_ai_search_probe_dialog.dart';
+import 'smart_search_screen.dart';
 import 'venue_catalog_card.dart';
 import 'venue_catalog_filter_form.dart';
 import 'venue_catalog_view_model.dart';
@@ -21,14 +21,12 @@ class VenueCatalogScreen extends StatelessWidget {
     required this.loadVenues,
     this.accountPanel,
     this.onOpenVenue,
-    this.enableAiSearchProbe = false,
     this.extract,
   });
 
   final VenueCatalogLoader loadVenues;
   final DraftExtractor? extract;
   final Widget? accountPanel;
-  final bool enableAiSearchProbe;
   final void Function(String venueId, VenueSearchPreview? preview)? onOpenVenue;
 
   @override
@@ -52,13 +50,14 @@ class VenueCatalogScreen extends StatelessWidget {
                       load: loadVenues,
                     ),
                   ),
-                  SliverToBoxAdapter(
-                    child: _FilterSummary(
-                      enableAiSearchProbe: enableAiSearchProbe,
+                  const SliverToBoxAdapter(child: _FilterSummary()),
+                  const SliverToBoxAdapter(child: _VenueSortControl()),
+                  Builder(
+                    builder: (context) => _VenueList(
+                      onOpenVenue: onOpenVenue,
+                      onEdit: () => _showFilters(context),
                     ),
                   ),
-                  const SliverToBoxAdapter(child: _VenueSortControl()),
-                  _VenueList(onOpenVenue: onOpenVenue),
                 ],
               ),
             ),
@@ -234,28 +233,24 @@ class _CatalogHeader extends StatelessWidget {
   }
 }
 
-class _FilterSummary extends StatelessWidget {
-  const _FilterSummary({required this.enableAiSearchProbe});
-  final bool enableAiSearchProbe;
+Future<void> _showFilters(BuildContext context, {bool smart = false}) async {
+  final model = context.read<VenueCatalogViewModel>();
+  final draft = smart ? await showSmartSearch(context) : null;
+  if (!context.mounted || (smart && draft == null)) return;
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: CelebrationTheme.cream,
+    builder: (_) => ChangeNotifierProvider.value(
+      value: model,
+      child: VenueCatalogFilterForm(initialDraft: draft),
+    ),
+  );
+}
 
-  Future<void> _showFilters(BuildContext context, {bool smart = false}) async {
-    final model = context.read<VenueCatalogViewModel>();
-    final draft = smart ? await showVenueAiSearchProbe(context) : null;
-    if (!context.mounted || (smart && draft == null)) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: CelebrationTheme.cream,
-      builder: (_) => ChangeNotifierProvider.value(
-        value: model,
-        child: VenueCatalogFilterForm(
-          enableAiSearchProbe: enableAiSearchProbe,
-          initialDraft: draft,
-        ),
-      ),
-    );
-  }
+class _FilterSummary extends StatelessWidget {
+  const _FilterSummary();
 
   String _when(BuildContext context, VenueEventTime time) {
     final date = MaterialLocalizations.of(context)
@@ -349,14 +344,13 @@ class _FilterSummary extends StatelessWidget {
             ),
           ),
         ),
-        if (enableAiSearchProbe)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(17, 8, 17, 0),
-            child: SmartSearchEntry(
-              key: const ValueKey('smart-search'),
-              onTap: () => _showFilters(context, smart: true),
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(17, 8, 17, 0),
+          child: SmartSearchEntry(
+            key: const ValueKey('smart-search'),
+            onTap: () => _showFilters(context, smart: true),
           ),
+        ),
       ],
     );
   }
@@ -365,77 +359,284 @@ class _FilterSummary extends StatelessWidget {
 class _VenueSortControl extends StatelessWidget {
   const _VenueSortControl();
 
+  Future<void> _choose(
+    BuildContext context,
+    VenueCatalogViewModel model,
+  ) async {
+    final selected = model.sort;
+    final dated = model.filter.eventTime != null;
+    final choice = await showModalBottomSheet<VenueCatalogSort>(
+      context: context,
+      backgroundColor: CelebrationTheme.cream,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+      ),
+      builder: (context) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Sıralama',
+                      style: CelebrationTheme.heading.copyWith(fontSize: 27),
+                    ),
+                  ),
+                  IconButton.filledTonal(
+                    tooltip: 'Sıralamayı kapat',
+                    icon: const Icon(Icons.close_rounded, size: 21),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              for (final sort in VenueCatalogSort.values)
+                _SortOption(
+                  sort: sort,
+                  selected: sort == selected,
+                  enabled: dated || !sort.requiresDatedSearch,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!context.mounted || choice == null || choice == model.sort) return;
+    await model.changeSort(choice);
+  }
+
   @override
   Widget build(BuildContext context) {
     final model = context.watch<VenueCatalogViewModel>();
-    final hasPrice = model.filter.eventTime != null;
+    final ready = model.status == VenueCatalogStatus.ready;
+    final mixed =
+        ready &&
+        model.wantedServices.isNotEmpty &&
+        model.venues.any((v) => v.missingServices.isNotEmpty) &&
+        model.venues.any((v) => v.missingServices.isEmpty);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(19, 6, 12, 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      padding: const EdgeInsets.fromLTRB(19, 6, 17, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Flexible(
-            child: Text(
-              model.status == VenueCatalogStatus.ready
-                  ? '${model.venues.length} mekân'
-                  : 'Mekânlar',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-          ),
-          Flexible(
-            flex: 2,
-            child: PopupMenuButton<VenueCatalogSort>(
-              tooltip: 'Sırala',
-              initialValue: model.sort,
-              onSelected: model.changeSort,
-              itemBuilder: (_) => [
-                for (final sort in VenueCatalogSort.values)
-                  PopupMenuItem(
-                    value: sort,
-                    enabled: hasPrice || !sort.requiresDatedSearch,
-                    child: Text(
-                      !hasPrice && sort.requiresDatedSearch
-                          ? '${sort.label} (tarih gerekli)'
-                          : sort.label,
-                    ),
-                  ),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 15,
-                  horizontal: 5,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                child: Text(
+                  ready ? '${model.venues.length} mekân' : 'Mekânlar',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.swap_vert_rounded,
-                      color: CelebrationTheme.muted,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        model.sort.label,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: CelebrationTheme.muted,
-                        ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 2,
+                child: Tooltip(
+                  message: 'Sırala',
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      backgroundColor: CelebrationTheme.peach,
+                      foregroundColor: CelebrationTheme.berry,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
                       ),
                     ),
-                  ],
+                    onPressed: () => _choose(context, model),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.swap_vert_rounded, size: 18),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            model.sort.label,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (mixed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10, top: 3),
+              child: Text(
+                model.sort.requiresDatedSearch
+                    ? 'Önce tam eşleşmeler gelir. Fiyatlar her grupta ayrı sıralanır.'
+                    : 'Önce tam eşleşmeler gelir. Alternatifler kendi içinde sıralanır.',
+                style: const TextStyle(
+                  color: CelebrationTheme.muted,
+                  fontSize: 13,
+                  height: 1.4,
                 ),
               ),
             ),
-          ),
         ],
       ),
     );
   }
 }
 
+class _SortOption extends StatelessWidget {
+  const _SortOption({
+    required this.sort,
+    required this.selected,
+    required this.enabled,
+  });
+
+  final VenueCatalogSort sort;
+  final bool selected;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, hint) = switch (sort) {
+      VenueCatalogSort.recommended => (
+        Icons.auto_awesome_outlined,
+        'Puanı ve değerlendirme sayısını birlikte dikkate alır.',
+      ),
+      VenueCatalogSort.priceAscending => (
+        Icons.trending_up_rounded,
+        'En düşük tutar önce',
+      ),
+      VenueCatalogSort.priceDescending => (
+        Icons.trending_down_rounded,
+        'En yüksek tutar önce',
+      ),
+      VenueCatalogSort.rating => (
+        Icons.star_outline_rounded,
+        'Ortalama puanı en yüksek olanlar önce',
+      ),
+      VenueCatalogSort.reviewCount => (
+        Icons.reviews_outlined,
+        'En çok değerlendirme alanlar önce',
+      ),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: selected ? CelebrationTheme.peach : Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          enabled: enabled,
+          selected: selected,
+          selectedColor: CelebrationTheme.berry,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 2,
+          ),
+          horizontalTitleGap: 10,
+          minLeadingWidth: 22,
+          leading: Icon(icon, size: 21),
+          title: Text(
+            enabled ? sort.label : '${sort.label} (tarih gerekli)',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+          ),
+          subtitle: enabled
+              ? Text(
+                  hint,
+                  style: const TextStyle(
+                    color: CelebrationTheme.muted,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                )
+              : null,
+          trailing: selected
+              ? const Icon(Icons.check_circle_rounded, size: 22)
+              : null,
+          onTap: enabled ? () => Navigator.pop(context, sort) : null,
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchFeedback extends StatelessWidget {
+  const _SearchFeedback({
+    required this.message,
+    required this.onEdit,
+    this.partial = false,
+  });
+
+  final String message;
+  final VoidCallback? onEdit;
+  final bool partial;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Card(
+        margin: const EdgeInsets.fromLTRB(17, 0, 17, 16),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: CelebrationTheme.peach,
+                    foregroundColor: CelebrationTheme.berry,
+                    child: Icon(
+                      partial ? Icons.tune_rounded : Icons.search_off_rounded,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      partial ? 'Tam eşleşme yok' : 'Sonuç bulunamadı',
+                      style: CelebrationTheme.heading.copyWith(
+                        fontSize: 22,
+                        letterSpacing: -.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                message,
+                style: const TextStyle(
+                  color: CelebrationTheme.muted,
+                  height: 1.4,
+                ),
+              ),
+              if (onEdit != null) ...[
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: onEdit,
+                  child: const Text('Filtreleri düzenle'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _VenueList extends StatelessWidget {
-  const _VenueList({this.onOpenVenue});
+  const _VenueList({this.onOpenVenue, this.onEdit});
+  final VoidCallback? onEdit;
 
   final void Function(String venueId, VenueSearchPreview? preview)? onOpenVenue;
 
@@ -468,32 +669,29 @@ class _VenueList extends StatelessWidget {
           ),
         ),
       ),
-      VenueCatalogStatus.ready when model.venues.isEmpty => SliverFillRemaining(
-        hasScrollBody: false,
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(
-              model.wantedServices.isNotEmpty
-                  ? 'Seçili hizmetlere ve diğer ölçütlere uygun mekân bulunamadı.'
-                  : switch (model.filter) {
-                      (eventTime: _?, peopleCount: _, budget: _?) =>
-                        'Bu tarih, saat ve bütçeye uygun mekân bulunamadı.',
-                      (
-                        eventTime: (startHour: null, date: _, durationHours: _),
-                        peopleCount: _,
-                        budget: null,
-                      ) =>
-                        'Bu tarihte seçilen süreye uygun mekân bulunamadı.',
-                      (eventTime: _?, peopleCount: _, budget: null) =>
-                        'Bu tarih ve saatte uygun mekân bulunamadı.',
-                      (eventTime: null, peopleCount: _?, budget: _) =>
-                        'Bu kişi sayısına uygun mekân bulunamadı.',
-                      _ => 'İzmit’te listelenecek mekân yok.',
-                    },
-              textAlign: TextAlign.center,
-            ),
-          ),
+      VenueCatalogStatus.ready when model.venues.isEmpty => SliverToBoxAdapter(
+        child: _SearchFeedback(
+          message: model.wantedServices.isNotEmpty
+              ? 'Başka bir saat deneyebilir veya seçtiğin hizmetleri gözden geçirebilirsin.'
+              : switch (model.filter) {
+                  (eventTime: _?, peopleCount: _, budget: _?) =>
+                    'Bu tarih, saat ve bütçeye uygun mekân bulunamadı.',
+                  (
+                    eventTime: (startHour: null, date: _, durationHours: _),
+                    peopleCount: _,
+                    budget: null,
+                  ) =>
+                    'Bu tarihte seçilen süreye uygun mekân bulunamadı.',
+                  (eventTime: _?, peopleCount: _, budget: null) =>
+                    'Bu tarih ve saatte uygun mekân bulunamadı.',
+                  (eventTime: null, peopleCount: _?, budget: _) =>
+                    'Bu kişi sayısına uygun mekân bulunamadı.',
+                  _ => 'İzmit’te listelenecek mekân yok.',
+                },
+          onEdit:
+              model.filter.peopleCount == null && model.filter.eventTime == null
+              ? null
+              : onEdit,
         ),
       ),
       VenueCatalogStatus.ready => SliverList.builder(
@@ -532,6 +730,14 @@ class _VenueList extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (alternative &&
+                  index == 0 &&
+                  model.venues.every((v) => v.missingServices.isNotEmpty))
+                _SearchFeedback(
+                  message: 'Tüm hizmetleri sunan bir yer bulamadık. Aşağıdaki fiyatlara eksik hizmetler dahil değil.',
+                  partial: true,
+                  onEdit: onEdit,
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(19, 0, 16, 10),
                 child: Text(

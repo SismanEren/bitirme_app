@@ -1,11 +1,12 @@
-# Gemini ile mekân arama denemesi
+# Gemini ile akıllı mekân araması
 
-13 Aralık 2026 · Yalnızca bitirme-auth-test ve Android debug sürümü
+Android kataloğu · Normal kullanıcı akışı ve ayrı ölçüm araçları
 
 ## Kurulum
 
 - Bu test projesinde `gemini_pilot_limits` ve `venue-search-draft` yayında. İşlevin JWT doğrulamasını açık tut. Model anahtarını yalnızca projenin Edge Functions → Secrets bölümünde `GEMINI_API_KEY` adıyla sakla. Flutter, Git veya geliştirme günlüğüne koyma.
-- Uygulamayı mevcut Supabase URL ve publishable key tanımlarına ek olarak `--dart-define=AI_SEARCH_PROBE=true --dart-define=GEMINI_PILOT=true` ile çalıştır. Pilotu kapatmak için ikinci tanımı kaldır.
+- Katalog için Supabase adresi ve yayımlanabilir anahtarla [uygulamayı başlat](../../README.md). Android uygulamasında Google dönüş adresi `tr.bitirmeapp.dev://auth/callback` olarak kayıtlıdır. Supabase yönlendirme izinleri bu adresi kapsamalıdır.
+- Gemini normal akışta açıktır. Ölçüm ve kesinti simülasyonu için ayrıca geliştirme sürümünde `--dart-define=AK36=true` kullanılabilir. Bunlar normal sürümde görünmez.
 - Gemini için test hesabıyla giriş gerekir. Cihazda arama oturumsuz çalışır. Canlı model yanıtı alındı. Hesabın kesin kota değerleri ayrı doğrulanmalıdır. Ücretli geçiş yapılmaz.
 
 ## Elle deneme

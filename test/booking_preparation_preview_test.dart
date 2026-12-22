@@ -3,8 +3,50 @@ import 'package:bitirme_app/dev/booking_preparation_preview.dart';
 import 'package:bitirme_app/features/auth/booking_account_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 void main() {
+  testWidgets('service change preview can be declined and starts fresh', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: CelebrationTheme.light(),
+        locale: const Locale('tr'),
+        supportedLocales: const [Locale('tr')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: const Scaffold(body: BookingPreparationPreviewEntry()),
+      ),
+    );
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    final demo = find.text('Hizmet değişimini dene');
+    final photo = find.byKey(const ValueKey('photo'));
+    final decoration = find.byKey(const ValueKey('decoration'));
+    for (final accept in [false, true]) {
+      await tap(demo);
+      await tap(photo);
+      expect(find.text('Toplam 2.400,00 TL'), findsOneWidget);
+      await tap(decoration);
+      expect(find.text('Fotoğraf artık sunulmuyor.'), findsOneWidget);
+      expect(find.text('Toplam 2.000,00 TL'), findsOneWidget);
+      await tap(find.text(accept ? 'Seçimi güncelle' : 'Vazgeç'));
+      if (accept) {
+        expect(photo, findsNothing);
+        expect(tester.widget<CheckboxListTile>(decoration).value, isTrue);
+        expect(find.text('Rezervasyona devam et'), findsNothing);
+      } else {
+        expect(demo.hitTestable(), findsOneWidget);
+      }
+    }
+  });
   testWidgets(
     'local preparation preview uses example data and resets on exit',
     (tester) async {

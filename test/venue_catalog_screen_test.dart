@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:bitirme_app/features/venues/data/local_search_draft.dart';
 import 'package:bitirme_app/features/venues/data/venue_catalog_repository.dart';
-import 'package:bitirme_app/features/venues/venue_ai_search_probe_dialog.dart';
+import 'package:bitirme_app/features/venues/smart_search_screen.dart';
 import 'package:bitirme_app/features/venues/venue_catalog_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -30,6 +30,195 @@ Future<void> _prepare(WidgetTester tester, String example) async {
 }
 
 void main() {
+  testWidgets(
+    'sorting keeps matches ahead of cheaper alternatives and preserves filters',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final calls =
+          <(VenueCatalogFilter, VenueCatalogSort, Set<VenueSearchService>)>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('tr'),
+          supportedLocales: const [Locale('tr')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: VenueCatalogScreen(
+            loadVenues:
+                (filter, {required sort, required wantedServices}) async {
+                  calls.add((filter, sort, wantedServices));
+                  if (filter.eventTime == null) return [_venue];
+                  return const [
+                    VenueSummary(
+                      id: 'full',
+                      name: 'Kâğıt Uçak Salonu',
+                      description: '',
+                      previewTotalKurus: 300000,
+                    ),
+                    VenueSummary(
+                      id: 'partial',
+                      name: 'Bulut Köşkü',
+                      description: '',
+                      previewTotalKurus: 150000,
+                      missingServices: [VenueSearchService.photography],
+                    ),
+                  ];
+                },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('smart-search')));
+      await tester.pumpAndSettle();
+      await _prepare(tester, 'Kutlama');
+      await tester.tap(find.text('Filtrelere aktar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Uygula').hitTestable());
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(2));
+
+      Future<void> openSort() async {
+        await tester.tap(find.byTooltip('Sırala'));
+        await tester.pumpAndSettle();
+      }
+
+      await openSort();
+      await tester.tap(find.byTooltip('Sıralamayı kapat'));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(2));
+      await openSort();
+      await tester.tap(find.text('Fiyat artan').hitTestable());
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(3));
+      expect(calls.last.$1, calls[1].$1);
+      expect(calls.last.$2, VenueCatalogSort.priceAscending);
+      expect(calls.last.$3, {
+        VenueSearchService.decoration,
+        VenueSearchService.photography,
+      });
+      expect(find.textContaining('Fiyatlar her grupta'), findsOneWidget);
+      expect(find.text('Tam eşleşmeler'), findsOneWidget);
+      await openSort();
+      await tester.tap(find.text('Fiyat artan').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(3));
+      expect(find.byTooltip('Sıralamayı kapat'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Bulut Köşkü'),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        tester.getTopLeft(find.text('Kâğıt Uçak Salonu')).dy,
+        lessThan(tester.getTopLeft(find.text('Bulut Köşkü')).dy),
+      );
+      await tester.ensureVisible(find.byKey(const ValueKey('venue-filters')));
+      await tester.pumpAndSettle();
+      await _openFilters(tester);
+      await tester.tap(find.text('Temizle'));
+      await tester.pumpAndSettle();
+      expect(calls.last.$2, VenueCatalogSort.recommended);
+      expect(calls.last.$3, isEmpty);
+      expect(find.textContaining('Fiyatlar her grupta'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'empty and partial matches keep the plan until the user applies edits',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final searches = <VenueCatalogFilter>[];
+      final services = <Set<VenueSearchService>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('tr'),
+          supportedLocales: const [Locale('tr')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: VenueCatalogScreen(
+            loadVenues:
+                (filter, {required sort, required wantedServices}) async {
+                  searches.add(filter);
+                  services.add(wantedServices);
+                  if (filter.eventTime == null) return [_venue];
+                  return [
+                    if (filter.budget?.maxKurus == 350000) _venue,
+                    if (filter.budget?.maxKurus != 10000)
+                      const VenueSummary(
+                        id: 'partial',
+                        name: 'Bulut Köşkü',
+                        description: 'Kurgusal',
+                        missingServices: [VenueSearchService.photography],
+                        previewTotalKurus: 150000,
+                      ),
+                  ];
+                },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final budget = find.widgetWithText(TextFormField, 'Üst bütçe (TL)');
+      Future<void> applyBudget(String value) async {
+        await tester.ensureVisible(budget);
+        await tester.enterText(budget, value);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Uygula').hitTestable());
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.byKey(const ValueKey('smart-search')));
+      await tester.pumpAndSettle();
+      await _prepare(tester, 'Kutlama');
+      await tester.tap(find.text('Filtrelere aktar'));
+      await tester.pumpAndSettle();
+      await applyBudget('100');
+      expect(searches, hasLength(2));
+      final edit = find.widgetWithText(OutlinedButton, 'Filtreleri düzenle');
+      Future<void> editResults() async {
+        expect(edit, findsOneWidget);
+        await tester.ensureVisible(edit);
+        await tester.pumpAndSettle();
+        await tester.tap(edit.hitTestable());
+        await tester.pumpAndSettle();
+      }
+
+      await editResults();
+      expect(tester.widget<TextFormField>(budget).controller!.text, '100,00');
+      await tester.tap(find.byTooltip('Filtreleri kapat'));
+      await tester.pumpAndSettle();
+      expect(searches, hasLength(2));
+      await editResults();
+      await applyBudget('2000');
+      expect(find.textContaining('Tüm hizmetleri sunan'), findsOneWidget);
+      expect(find.text('Tam eşleşmeler'), findsNothing);
+      expect(find.text('Alternatifler'), findsOneWidget);
+      await tester.ensureVisible(find.text('Bulut Köşkü'));
+      expect(find.textContaining('Eksik hizmetler Fotoğraf'), findsOneWidget);
+      await editResults();
+      expect(tester.widget<TextFormField>(budget).controller!.text, '2000,00');
+      await applyBudget('3500');
+      expect(find.text('Tam eşleşmeler'), findsOneWidget);
+      expect(find.textContaining('Tüm hizmetleri sunan'), findsNothing);
+      expect(searches.map((s) => s.budget?.maxKurus), [
+        null,
+        10000,
+        200000,
+        350000,
+      ]);
+      for (var i = 1; i < searches.length; i++) {
+        expect(searches[i].peopleCount, 20);
+        expect(searches[i].eventTime, searches[1].eventTime);
+        expect(services[i], {
+          VenueSearchService.decoration,
+          VenueSearchService.photography,
+        });
+      }
+    },
+  );
+
   testWidgets(
     'compact layout allows dismissing a draft without a new request',
     (tester) async {
@@ -88,7 +277,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: VenueCatalogScreen(
-          enableAiSearchProbe: true,
           loadVenues: (filter, {required sort, required wantedServices}) async {
             searches.add(filter);
             services.add(wantedServices);
@@ -153,7 +341,6 @@ void main() {
           supportedLocales: const [Locale('tr')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues:
                 (filter, {required sort, required wantedServices}) async {
                   searches.add(filter);
@@ -222,7 +409,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues:
                 (filter, {required sort, required wantedServices}) async {
                   searches.add(filter);
@@ -271,7 +457,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: VenueCatalogScreen(
-          enableAiSearchProbe: true,
           loadVenues: (filter, {required sort, required wantedServices}) async {
             searches.add(filter);
             return const [];
@@ -297,14 +482,14 @@ void main() {
   });
 
   testWidgets(
-    'smart search is opt-in, cancellable and usable with large text',
+    'smart search is available by default, cancellable and usable with large text',
     (tester) async {
       tester.view.physicalSize = const Size(320, 568);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final requests = <VenueCatalogFilter>[];
-      Widget catalog(bool enabled) => MaterialApp(
+      Widget catalog() => MaterialApp(
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(1.4),
@@ -313,24 +498,20 @@ void main() {
           child: child!,
         ),
         home: VenueCatalogScreen(
-          enableAiSearchProbe: enabled,
           loadVenues: (filter, {required sort, required wantedServices}) async {
             requests.add(filter);
             return [_venue];
           },
         ),
       );
-      await tester.pumpWidget(catalog(false));
-      await tester.pumpAndSettle();
-      expect(find.byType(SmartSearchEntry), findsNothing);
-      await tester.pumpWidget(catalog(true));
+      await tester.pumpWidget(catalog());
       await tester.pumpAndSettle();
       final entry = find.byKey(const ValueKey('smart-search'));
       await tester.ensureVisible(entry);
       await tester.pumpAndSettle();
       await tester.tap(entry);
       await tester.pumpAndSettle();
-      expect(find.text('Önizleme'), findsOneWidget);
+      expect(find.text('Cihazda'), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.byType(TextFormField), findsNothing);
@@ -355,7 +536,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues:
                 (filter, {required sort, required wantedServices}) async {
                   requests.add(filter);
@@ -396,7 +576,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: VenueCatalogScreen(
-          enableAiSearchProbe: true,
           loadVenues: (filter, {required sort, required wantedServices}) async {
             requests.add(filter);
             return [];
@@ -441,7 +620,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues:
                 (filter, {required sort, required wantedServices}) async {
                   calls++;
@@ -662,6 +840,10 @@ void main() {
     await tester.tap(find.byTooltip('Sırala'));
     await tester.pumpAndSettle();
     expect(find.text('Fiyat artan (tarih gerekli)'), findsOneWidget);
+    await tester.tap(find.text('Fiyat artan (tarih gerekli)'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(find.byTooltip('Sıralamayı kapat'), findsOneWidget);
     await tester.tap(find.text('Puan ortalaması').last);
     await tester.pumpAndSettle();
     expect(requests, [

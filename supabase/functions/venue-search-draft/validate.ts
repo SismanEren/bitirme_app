@@ -27,6 +27,22 @@ function plain(text: string) {
     .normalize('NFD').replace(/\p{M}/gu,'').replace(/\s+/g,' ').trim();
 }
 
+// Scope belongs to the catalog. A model default without a user quote is
+// not evidence that the user asked for a different district.
+const localName = /^izmit(?:['’]?(?:te|de|e|ten|den|in))?$/;
+const otherPlace = /\b(?:gebze|istanbul|ankara|izmir|sakarya|bursa|antalya|darica|kartepe|basiskele|golcuk|derince|kandira|karamursel|dilovasi|cayirova)(?:['’]?(?:da|de|ta|te|ya|ye|a|e))?\b/;
+function outsideScope(d:Draft,text:string) {
+  if (/\bizmit(?:['’]?in)? (?:disi\w*|degil\w*|haric\w*)\b/.test(text) ||
+      otherPlace.test(text)) return true;
+  const issues=d.issues.filter(i=>i.field==='district' && i.type!=='MISSING');
+  if (issues.length || d.district==='OTHER') return true;
+  if (d.districtText && !localName.test(plain(d.districtText))) return true;
+  // The model can copy fixedScope.IZMIT without districtText or evidence.
+  // Unknown named locations with actual source evidence remain blocked.
+  return d.evidence.some(e=>e.fields.includes('district') &&
+    !/\bizmit(?:['’]?(?:te|de|e|ten|den|in))?\b/.test(plain(e.sourceText)));
+}
+
 // A generic celebration does not identify a different event or imply a birthday.
 function genericCelebration(d: Draft, text: string) {
   const generic = /^(?:bir )?kutlama$/;
@@ -56,19 +72,30 @@ const unitPrice = /\b(?:(?:kisi|konuk|misafir|katilimci|adam|saat|masa|davetli) 
 const currency = /(?:tl|try|lira|turk lirasi)\b|₺/g;
 const amount = /(\d[\d.,]*)\s*(bin)?\s*(?:(?:tl|try|lira|turk lirasi)\b|₺)/;
 const capFirst = new RegExp(/\b(?:toplam )?butce(?:m(?:iz)?)?\b\s*[:=]?\s*(?:en fazla |en cok |maksimum )?/.source + amount.source);
-const capLast = new RegExp(/(?<![\d.,+\-–])/.source + amount.source + /\s+butcem(?:iz)?\b/.source);
+const capLast = new RegExp(/(?<![\w.,+\-–])/.source + amount.source + /\s+butce(?:m(?:iz)?|li|ye|yle)?\b/.source);
+const trailingPrice = new RegExp(/(?<![\w.,+\-–])/.source + amount.source + /[.!?]?$/.source);
+const eventPlan = /\b(?:dogum gunu\w*|toplanti\w*|davet\w*|etkinlik\w*|organizasyon\w*|kutlama\w*)\b/;
+const groupSize = /\b\d+\s*kisi\w*\b/;
 const serviceOnly = /\b(?:fotograf\w*|susleme\w*|yemek\w*|pasta\w*|ikram\w*|dekorasyon\w*|muzik\w*)(?: icin)?(?: ayirdigim)?$/;
 const uncertain = /\b(?:yaklasik|civari\w*|degil\w*|veya|ya da|eksi|dolar|usd|eur|euro|avro)\b|[$€]/;
 
 // The user's own wording can establish the ceiling if the model omits the basis.
 // Distinguish a missing pattern from a pattern with competing amounts or scope.
 function statedCap(text: string) {
-  const match = capFirst.exec(text) ?? capLast.exec(text);
+  // A compact event request may end in one amount. A standalone price,
+  // a headcount alone or a quote specifically for a service is not a cap.
+  const explicit = capFirst.exec(text) ?? capLast.exec(text);
+  const compact = !explicit && eventPlan.test(text) && groupSize.test(text);
+  const match = explicit ?? (compact ? trailingPrice.exec(text) : null);
   if (!match) return null;
   const before = text.slice(0,match.index).trimEnd();
   const after = text.slice(match.index+match[0].length);
-  if (text.match(currency)?.length !== 1 || text.match(/\bbutce\w*/g)?.length !== 1 ||
-      uncertain.test(text) || serviceOnly.test(before) ||
+  const budgetWords = text.match(/\bbutce\w*/g)?.length ?? 0;
+  if (text.match(currency)?.length !== 1 || budgetWords !== (compact ? 0 : 1) ||
+      uncertain.test(text) ||
+      (compact ? /\b(?:icin|ucret\w*|fiyat\w*|bedel\w*|masraf\w*|sadece|yalnizca|ekstra)\b[^.,;]*$/.test(before)
+               : serviceOnly.test(before)) ||
+      /^\s*(?:ile )?(?:sadece )?(?:fotograf\w*|susleme\w*|yemek\w*|pasta\w*|ikram\w*) (?:icin|cekimi|ucret\w*|bedel\w*)\b/.test(after) ||
       /\b(?:en az|minimum|uzeri\w*|haric)\b/.test(text) ||
       /\d\s*(?:-|–|ile)\s*$/.test(before) ||
       /^(?:\s*[-–+\/]|\s+ile\s+\d)/.test(after)) return 'review';
@@ -100,14 +127,14 @@ function budgetLimits(d: Draft, text: string, notes: Set<string>) {
       return {minBudgetKurus:null, maxBudgetKurus:stated};
     }
     // Keep the existing explicit total / lower-and-upper range path.
-    if ((stated === null || range) && b?.basis === 'TOTAL' && b.currencyText && !issues.length &&
+    if ((stated === null || range) && text.match(currency) && b?.basis === 'TOTAL' && b.currencyText && !issues.length &&
         hasEvidence && (b.minAmountText === null || min !== null) &&
         (b.maxAmountText === null || max !== null) &&
         (min !== null || max !== null) && (min ?? 0) <= (max ?? Infinity)) {
       return {minBudgetKurus:min, maxBudgetKurus:max};
     }
   }
-  if (b || issues.length || stated !== null || /\bbutce(?:m(?:iz)?)?\b/.test(text)) notes.add('budget');
+  if (b || issues.length || stated !== null || /\bbutce\w*/.test(text) || text.match(currency)) notes.add('budget');
   return {minBudgetKurus:null,maxBudgetKurus:null};
 }
 
@@ -191,9 +218,7 @@ export function validate(value: unknown, input:string, reference:string) {
     return false;
   }
   const text=plain(input);
-  const outsideIzmit = d.district==='OTHER' || blocked.has('district') ||
-    !!(d.district || d.districtText) && (!ok('district') || !quote(d.districtText)
-      || d.district!=='IZMIT' || !/izmit/i.test(d.districtText!.toLocaleLowerCase('tr')));
+  const outsideIzmit = outsideScope(d,text);
   if (!genericCelebration(d,text) && !birthdayInScope(d,text) && (d.eventType==='OTHER' || blocked.has('eventType') ||
       (d.eventType || d.eventText) && (!ok('eventType') || !quote(d.eventText)))) notes.add('event');
   if (d.otherRequests.length) notes.add('extra');
@@ -252,7 +277,7 @@ export function validate(value: unknown, input:string, reference:string) {
       !minBudgetKurus && !wantedServices.length && !notes.size && !outsideIzmit) throw new Error('empty');
   const state = !date || !durationHours || !peopleCount || outsideIzmit || timeNeedsReview ||
     notes.has('budget') ? 'NEEDS_INPUT' : notes.size ? 'NEEDS_ACKNOWLEDGEMENT' : 'REVIEW_REQUIRED';
-  return {validatorVersion:'tr-v2',validation:{state,notes:Array.from(notes)},draft:{
+  return {validatorVersion:'tr-v3',validation:{state,notes:Array.from(notes)},draft:{
     date,startHour,durationHours,peopleCount,minBudgetKurus,maxBudgetKurus,wantedServices,
     outsideIzmit,timeNeedsReview,
   }};

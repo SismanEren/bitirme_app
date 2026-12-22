@@ -12,6 +12,7 @@ import 'data/venue_interval_operation.dart';
 import 'venue_interval_form.dart';
 import 'venue_week_strip.dart';
 import 'venue_reservations_screen.dart';
+import 'venue_reservation_detail_screen.dart';
 import 'venue_format.dart';
 
 class VenueCalendarEntry extends StatefulWidget {
@@ -21,6 +22,7 @@ class VenueCalendarEntry extends StatefulWidget {
     required this.ownerId,
     required this.repository,
     this.journal,
+    this.customerView,
     this.preview,
   });
 
@@ -29,20 +31,65 @@ class VenueCalendarEntry extends StatefulWidget {
   final VenueCalendarRepository repository;
   final VenueIntervalJournal? journal;
   final VenueCalendarRepository? preview;
+  final ({String venueId, Widget Function(DateTime) build})? customerView;
 
   @override
   State<VenueCalendarEntry> createState() => _VenueCalendarEntryState();
 }
 
 class _VenueCalendarEntryState extends State<VenueCalendarEntry> {
-  late final _assignment = widget.repository.hasAssignment(widget.ownerId);
+  Future<bool>? _assignment;
+  bool _checkedManually = false;
+
+  void _refreshAssignment() {
+    if (widget.session.signedInUserId != widget.ownerId) return;
+    setState(() {
+      _checkedManually = true;
+      _assignment = null;
+    });
+  }
+
+  String _accessMessage(Object? error) {
+    final id = widget.ownerId;
+    final prefix = id.length > 8 ? '${id.substring(0, 8)}…' : id;
+    final message = switch (error) {
+      null => 'Bu hesap için mekân ataması yok.',
+      TimeoutException() => 'Bağlantı zaman aşımına uğradı.',
+      FormatException() => 'İşletme bilgisi okunamadı.',
+      StateError() =>
+        'İşletme erişimi kontrol edilemedi. Oturumunu kontrol et.',
+      PostgrestException(code: final code?)
+          when RegExp(r'^[A-Z0-9]{5,10}$').hasMatch(code) =>
+        'İşletme erişimi kontrol edilemedi ($code).',
+      _ => 'İşletme erişimi kontrol edilemedi. Bağlantını kontrol et.',
+    };
+    return '$message\nHesap kimliği · $prefix';
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<bool>(
-    future: _assignment,
+    future: _assignment ??= widget.repository.hasAssignment(widget.ownerId),
     builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const LinearProgressIndicator(
+          semanticsLabel: 'İşletme erişimi kontrol ediliyor',
+        );
+      }
       final demo = snapshot.data == false && widget.preview != null;
-      if (!demo && snapshot.data != true) return const SizedBox.shrink();
+      if (!demo && snapshot.data != true) {
+        if (snapshot.hasError || _checkedManually) {
+          return BookingNotice(
+            _accessMessage(snapshot.error),
+            actionLabel: 'Yeniden kontrol et',
+            onRetry: _refreshAssignment,
+          );
+        }
+        return TextButton.icon(
+          onPressed: _refreshAssignment,
+          icon: const Icon(Icons.storefront_outlined, size: 18),
+          label: const Text('İşletme erişimini kontrol et'),
+        );
+      }
       return OutlinedButton.icon(
         icon: const Icon(Icons.storefront_outlined, size: 20),
         onPressed: () => Navigator.of(context).push<void>(
@@ -53,6 +100,7 @@ class _VenueCalendarEntryState extends State<VenueCalendarEntry> {
               repository: demo ? widget.preview! : widget.repository,
               preview: demo,
               journal: demo ? null : widget.journal,
+              customerView: demo ? null : widget.customerView,
             ),
           ),
         ),
@@ -72,7 +120,10 @@ class _VenueCalendarScreen extends StatefulWidget {
     required this.ownerId,
     required this.repository,
     required this.journal,
+    required this.customerView,
   });
+
+  final ({String venueId, Widget Function(DateTime) build})? customerView;
 
   final AuthSessionController session;
   final String ownerId;
@@ -132,6 +183,28 @@ class _VenueCalendarScreenState extends State<_VenueCalendarScreen> {
       lastDate: DateTime(2100, 12, 31),
     );
     if (mounted && day != null) _loadDay(day);
+  }
+
+  Future<void> _openBooking(String id) async {
+    if (_working || _ownerLost || widget.preview) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => VenueReservationDetailScreen(
+          session: widget.session,
+          ownerId: widget.ownerId,
+          reservationId: id,
+          repository: widget.repository,
+        ),
+      ),
+    );
+    if (mounted && !_ownerLost) _loadDay(_day);
+  }
+
+  Future<void> _customerView(Widget Function(DateTime) buildCustomer) async {
+    final day = _day;
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => buildCustomer(day)));
+    if (mounted && !_ownerLost) _loadDay(day);
   }
 
   Future<void> _openReservations() async {
@@ -543,6 +616,18 @@ class _VenueCalendarScreenState extends State<_VenueCalendarScreen> {
             ),
           ),
         ),
+        if (widget.customerView case final buildCustomer?
+            when calendar.venueId == buildCustomer.venueId)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: OutlinedButton.icon(
+              onPressed: _working
+                  ? null
+                  : () => _customerView(buildCustomer.build),
+              icon: const Icon(Icons.person_outline_rounded),
+              label: const Text('Müşteri görünümü'),
+            ),
+          ),
         const SizedBox(height: 16),
         Row(
           children: [
@@ -570,6 +655,7 @@ class _VenueCalendarScreenState extends State<_VenueCalendarScreen> {
           day: _day,
           preview: widget.preview,
           onChange: _working ? null : _changeInterval,
+          onBooking: _working ? null : _openBooking,
         ),
       ],
     );
@@ -595,7 +681,10 @@ class _CalendarDay extends StatelessWidget {
     required this.day,
     required this.preview,
     this.onChange,
+    this.onBooking,
   });
+
+  final ValueChanged<String>? onBooking;
 
   final VenueCalendar calendar;
   final DateTime day;
@@ -708,16 +797,32 @@ class _CalendarDay extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (!preview && kind == VenueIntervalKind.externalReservation)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        alignment: Alignment.centerLeft,
+                        minimumSize: const Size(48, 36),
+                      ),
+                      onPressed: onBooking == null
+                          ? null
+                          : () => onBooking!(row.id),
+                      child: Text(
+                        !cancelled && row.startsAt.isAfter(DateTime.now())
+                            ? 'Ayrıntı ve iptal'
+                            : 'Ayrıntı',
+                      ),
+                    ),
                 ],
               ),
             ),
-            if (row.id case final id? when !preview)
+            if (!preview && kind != VenueIntervalKind.externalReservation)
               IconButton(
                 tooltip: reopen ? 'Kapatmayı yeniden aç' : 'Açık saati kaldır',
                 onPressed: onChange == null
                     ? null
                     : () => onChange!(
-                        id,
+                        row.id,
                         section,
                         '${time(row.startsAt, full: true)} – ${time(row.endsAt, full: true)}',
                         reopen: reopen,

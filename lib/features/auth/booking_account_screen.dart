@@ -22,9 +22,11 @@ class BookingAccountScreen extends StatelessWidget {
     required this.repository,
     required this.openProfile,
     this.phoneDemo,
+    this.selectionSummary,
     this.serverReviewAvailable = false,
   });
 
+  final Widget? selectionSummary;
   final AuthSessionController controller;
   final ProfileRepository repository;
   final Future<void> Function() openProfile;
@@ -44,6 +46,7 @@ class BookingAccountScreen extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               children: [
+                ?selectionSummary,
                 if (accountId == null)
                   BookingSignIn(
                     phoneStep: phoneDemo != null,

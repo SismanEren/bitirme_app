@@ -432,7 +432,7 @@ test('baseline Turkish cases survive the HTTP boundary with one model reply each
     const result=await run('normal',{...base,userInput:text},output);
     assert.equal(result.status,200);
     const {draft,validation,validatorVersion}=result.data;
-    assert.equal(validatorVersion,'tr-v2');
+    assert.equal(validatorVersion,'tr-v3');
     assert.deepEqual([draft.startHour,draft.durationHours,draft.peopleCount,draft.maxBudgetKurus,validation.state],expected);
     assert.deepEqual(draft.wantedServices,[service]);
     assert.equal(draft.date,fields.startDate);
@@ -489,4 +489,101 @@ test('overnight repair cannot guess the day, round minutes, accept contradiction
     assert.equal(d.timeNeedsReview,true);
   }
   assert.equal(validate(nightDraft,nightText,'2027-03-20T23:15:00+03:00').draft.startHour,null);
+});
+
+function extractPlan(input, fields={}) {
+  const draft = {...partial.output, eventType:null, eventText:null, startDate:null,
+    durationMinutes:null, evidence:[], issues:[], ...fields};
+  return validate(draft,input,ref);
+}
+
+test('district needs source support, including Turkish mixed-case and suffixes',()=>{
+  for (const input of [
+    '18 kişi için üç saatliğine fotoğrafçılı yer arıyoruz. Tarihi daha seçmedik.',
+    'yarın altı kişiyiz, 13.00 gibi başlayıp tam iki saat kalıcaz',
+    '5 gün sonra 17:00-20:00 25kişi yemek+süsleme pls',
+    '3 gün sonra 21.00’den ertesi gün 01.00’e kadar 22 kişi yemekli salon istiyoruz.',
+    "Yarın 22:00'de başlayıp 4 saat kalacağız. 26 kişiyiz, süsleme olsun.",
+    'Salon lazım, 14 kişi',
+  ]) {
+    const sourceText=input.match(/(?:\d+|altı)\s*kişi/)[0];
+    const peopleCount=sourceText.startsWith('altı') ? 6 : parseInt(sourceText,10);
+    const fields={district:'IZMIT',districtText:null,peopleCount,
+      evidence:[{fields:['peopleCount'],sourceText}]};
+    const r=extractPlan(input,fields);
+    assert.equal(r.draft.outsideIzmit,false,input);
+    assert.equal(r.draft.peopleCount,peopleCount);
+    assert.deepEqual(r.validation.notes,[]);
+  }
+  for(const name of ['izmItte','İZMİT’TE',"Izmit'te",'İzmit','izmitte']) {
+    const input=name+' yarin 9 kisi 19:00-21:00 yer varmi';
+    const r=extractPlan(input,{district:'IZMIT',districtText:name,peopleCount:9,
+      evidence:[{fields:['district'],sourceText:name},{fields:['peopleCount'],sourceText:'9 kisi'}]});
+    assert.equal(r.draft.outsideIzmit,false,name);
+  }
+});
+test('out-of-area and conflicting location statements still block transfer',()=>{
+  for (const input of ['kartepede süsleme','İstanbul’da 10 kişi','Gebze, salon',
+    'İzmit dışında bir yer', 'İzmit değil','İzmit veya Başiskele']) {
+    assert.equal(extractPlan(input,{district:'IZMIT'}).draft.outsideIzmit,true,input);
+  }
+  assert.equal(extractPlan('Bodrumda salon',{district:'OTHER',districtText:'Bodrumda'}).draft.outsideIzmit,true);
+  assert.equal(extractPlan('İzmit mi Mersin mi',{district:'IZMIT',districtText:'İzmit',
+    issues:[{field:'district',type:'CONFLICT',sourceText:'İzmit mi Mersin mi'}]}).draft.outsideIzmit,true);
+});
+
+test('recovers Turkish event ceilings from text with or without a model amount',()=>{
+  for (const [input,max] of [
+    ['15 gün sonrası için izmitte 5000 lira bütçeli 20 kişilik doğum günü organizasyonu yapmak istiyorum',500000],
+    ['20 kişik bir doğum günü organizasyonu düzenlemek istiyoruz 5000 tl bütçe var süsleme istiyoz',500000],
+    ['yarın 20 kişi doğum günü süsleme 5000 tl',500000],
+    ['500 tl bütçe ile süsleme dahil olan 20 kişilik doğum günü organizasyonu düzenlemek istiyorum',50000],
+    ['3 gün sonra izmitte 18-20 kişi 5000 tl bütçeye süslemeli doğum günü organizasyonu istiyorum',500000],
+    ['Cumartesi 12 kişilik toplantı 2.450,50 TL.',245050],
+    ['7 bin TL bütçeyle bir salon arıyoruz',700000],
+  ]) {
+    for(const budget of [null,{basis:'UNSPECIFIED',minAmountText:null,maxAmountText:String(max/100).replace('.',','),currencyText:'TL'}]) {
+      const {draft,validation}=extractPlan(input,{budget,issues:[{field:'budget',type:'AMBIGUOUS',sourceText:input}]});
+      assert.equal(draft.maxBudgetKurus,max,input);
+      assert.equal(draft.minBudgetKurus,null);
+      assert.ok(!validation.notes.includes('budget'));
+    }
+  }
+});
+test('service prices, unclear scope, conflicts and unmarked amounts still need review',()=>{
+  for(const input of ['20 kişi doğum günü süsleme için 5000 TL','20 kişi doğum günü kişi başı 500 TL',
+    '20 kişilik davet saat başına 300 TL','20 kişi toplantı 1500 veya 2500 TL',
+    '20 kişi doğum günü süsleme ücreti 5000 TL','20 kişi etkinlik 2000-5000 TL',
+    '20 kişi toplantı en az 2500 TL','20 kişi doğum günü 5000','20 kişi doğum günü 500 dolar',
+    '20 kişi toplantı 2000 TL ya da 3000 TL','20 kişi toplantı yaklaşık 2000 TL',
+    '20 kişi doğum günü 5000 TL bütçe değil','5000 TL bütçeli fotoğraf çekimi',
+    '20 kişi doğum günü 0 TL','20 kişi toplantı kişi başı 500 TL','20 kişi toplantı 500 TL bütçe ile sadece yemek için',
+    '20 kişi toplantı 500 TL bütçe ile fotoğraf çekimi','20 kişi toplantı 500 TL bütçe ile 700 TL arasında','kişi başı 500 TL bütçe ile bir doğum günü']) {
+    const {draft,validation}=extractPlan(input,{budget:{basis:'UNSPECIFIED',minAmountText:null,maxAmountText:null,currencyText:null}});
+    assert.equal(draft.maxBudgetKurus,null,input);
+    assert.ok(validation.notes.includes('budget'),input);
+  }
+});
+
+test('no implied currency or unit prices even when the model marks a total',()=>{
+  for (const input of ['20 kişi doğum günü bütçem 5000','yarın 10 kişilik toplantı kişi başı 400 TL',
+    '20 kişi toplantı 500 TL bütçe ile sadece yemek için','20 kişilik toplantı 500 TL bütçe ile fotoğraf çekimi']) {
+    const budget={basis:'TOTAL',minAmountText:null,maxAmountText:'500',currencyText:'TL'};
+    const {draft,validation}=extractPlan(input,{budget,evidence:[{fields:['budget'],sourceText:input}]});
+    assert.equal(draft.maxBudgetKurus,null,input);
+    assert.ok(validation.notes.includes('budget'));
+  }
+});
+test('versioned request reaches the validation path with the other filters intact',async()=>{
+  const input='Yarın 12 kişilik doğum günü, 3.250 TL bütçeli bir yer arıyorum.';
+  const output={...partial.output,durationMinutes:null,peopleCount:12,district:'IZMIT',
+    issues:[],evidence:[['eventType','doğum günü'],['peopleCount','12 kişilik'],['startDate','Yarın']]
+      .map(([key,sourceText])=>({fields:[key],sourceText}))};
+  const {data}=await run('ok',{...base,userInput:input},output);
+  assert.equal(data.promptVersion,'extract-tr-v2');
+  assert.equal(data.validatorVersion,'tr-v3');
+  assert.equal(data.draft.peopleCount,12);
+  assert.equal(data.draft.date,'2026-10-30');
+  assert.equal(data.draft.outsideIzmit,false);
+  assert.equal(data.draft.maxBudgetKurus,325000);
 });

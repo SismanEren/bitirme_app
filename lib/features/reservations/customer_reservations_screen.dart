@@ -350,7 +350,9 @@ class _CustomerReservationsScreenState
                           ),
                           const SizedBox(height: 20),
                           FilledButton(
-                            onPressed: () => Navigator.of(context).maybePop(),
+                            onPressed: () =>
+                                Navigator.of(context)
+                                    .popUntil((route) => route.isFirst),
                             child: const Text('Mekânlara göz at'),
                           ),
                         ],

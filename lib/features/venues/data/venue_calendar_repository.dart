@@ -11,8 +11,10 @@ class VenueCalendarRepository {
   final SupabaseClient _client;
 
   Future<bool> hasAssignment(String ownerId) async {
-    final row = await _call(ownerId, 'get_my_venue_assignment');
-    return row != null;
+    final row = await _call(ownerId, 'get_my_venue_assignment', const {});
+    if (row == null) return false;
+    readReservationUuid(row['venueId']);
+    return true;
   }
 
   Future<void> cancelVenueReservation(
@@ -197,7 +199,8 @@ class VenueCalendarRepository {
 
 class VenueCalendar {
   VenueCalendar.fromJson(Map<String, dynamic> row)
-    : venueName = _readString((row['venue'] as Map<String, dynamic>)['name']),
+    : venueId = (row['venue'] as Map<String, dynamic>)['venueId'] as String?,
+      venueName = _readString((row['venue'] as Map<String, dynamic>)['name']),
       sectionNames = Map.unmodifiable({
         for (final section in _rows(row['sections']))
           readReservationUuid(section['sectionId']): _readString(
@@ -209,7 +212,11 @@ class VenueCalendar {
         (_) => 'Açık saat',
         idKey: 'openWindowId',
       ),
-      reservations = _intervals(row['reservations'], _reservationLabel),
+      reservations = _intervals(
+        row['reservations'],
+        _reservationLabel,
+        idKey: 'reservationId',
+      ),
       blocks = _intervals(
         row['calendarBlocks'],
         (block) => switch (block['reasonType']) {
@@ -220,6 +227,7 @@ class VenueCalendar {
         idKey: 'blockId',
       );
 
+  final String? venueId;
   final String venueName;
   final Map<String, String> sectionNames;
   final List<VenueCalendarInterval> openWindows;
@@ -240,13 +248,13 @@ class VenueCalendar {
   static List<VenueCalendarInterval> _intervals(
     Object? value,
     String Function(Map<String, dynamic>) label, {
-    String? idKey,
+    required String idKey,
   }) => List.unmodifiable([
     for (final row in _rows(value))
       VenueCalendarInterval._(
         row,
         label(row),
-        id: idKey == null ? null : readReservationUuid(row[idKey]),
+        id: readReservationUuid(row[idKey]),
       ),
   ]);
 
@@ -260,16 +268,19 @@ class VenueCalendar {
 }
 
 class VenueCalendarInterval {
-  VenueCalendarInterval._(Map<String, dynamic> row, this.label, {this.id})
-    : sectionId = readReservationUuid(row['sectionId']),
-      startsAt = _readTime(row['startsAt']),
-      endsAt = _readTime(row['endsAt']),
-      cleanupEndsAt = row['status'] == 'CONFIRMED'
-          ? _readTime(row['cleanupEndsAt'])
-          : null;
+  VenueCalendarInterval._(
+    Map<String, dynamic> row,
+    this.label, {
+    required this.id,
+  }) : sectionId = readReservationUuid(row['sectionId']),
+       startsAt = _readTime(row['startsAt']),
+       endsAt = _readTime(row['endsAt']),
+       cleanupEndsAt = row['status'] == 'CONFIRMED'
+           ? _readTime(row['cleanupEndsAt'])
+           : null;
 
   final String sectionId;
-  final String? id;
+  final String id;
   final String label;
   final DateTime startsAt;
   final DateTime endsAt;

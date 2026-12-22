@@ -11,12 +11,19 @@ import '../reservations/data/reservation_quote.dart';
 import 'data/venue_catalog_repository.dart';
 import 'data/venue_detail.dart';
 import 'venue_format.dart';
+import 'venue_selection_summary.dart';
 
 typedef VenueAccountStep = ({
   AuthSessionController controller,
-  Future<BookingReviewContact?> Function(BuildContext) open,
+  Future<BookingReviewContact?> Function(BuildContext, VenueBookingPlan) open,
   Future<void> Function(BuildContext, String, ReservationQuoteRequest, int)?
   openServerReview,
+});
+
+typedef VenueSearchEstimate = ({
+  int totalKurus,
+  Set<VenueSearchService> included,
+  List<VenueSearchService> missing,
 });
 
 class VenueSelectionPreviewSheet extends StatefulWidget {
@@ -25,8 +32,10 @@ class VenueSelectionPreviewSheet extends StatefulWidget {
     required this.venueName,
     required this.load,
     this.accountStep,
+    this.searchEstimate,
   });
 
+  final VenueSearchEstimate? searchEstimate;
   final VenueAccountStep? accountStep;
   final String venueName;
 
@@ -46,12 +55,19 @@ class _VenueSelectionPreviewSheetState
     extraServiceIds: const [],
   );
   VenueSelectionPreview? _preview;
+  ({
+    VenueSelectionPreview preview,
+    VenueServiceSelection selection,
+    List<String> removed,
+  })?
+  _proposal;
   ({({String fullName, String phone}) contact, int previousTotalKurus})?
   _review;
   Object? _error;
   bool _loading = false;
   bool _continuing = false;
   bool _accountChanged = false;
+  bool _availabilityChanged = false;
   String? _ownerId;
 
   @override
@@ -96,7 +112,18 @@ class _VenueSelectionPreviewSheetState
     setState(() => _continuing = true);
     final BookingReviewContact? contact;
     try {
-      contact = await accountStep.open(context);
+      if (previous.budgetComparison == VenueBudgetComparison.aboveMax) {
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (_) => _BudgetDialog(previous),
+        );
+        if (!mounted || _accountChanged || accepted != true) return;
+      }
+      contact = await accountStep.open(context, (
+        venueName: widget.venueName,
+        preview: previous,
+        selection: _selection,
+      ));
     } finally {
       if (mounted) setState(() => _continuing = false);
     }
@@ -127,7 +154,9 @@ class _VenueSelectionPreviewSheetState
       } finally {
         if (mounted) setState(() => _continuing = false);
       }
-      if (mounted) await _load(_selection);
+      if (mounted && ModalRoute.of(context)?.isCurrent != false) {
+        await _load(_selection);
+      }
       return;
     }
     await _load(_selection);
@@ -155,18 +184,77 @@ class _VenueSelectionPreviewSheetState
     super.dispose();
   }
 
+  Future<VenueSelectionPreview> _fetch(VenueServiceSelection selection) =>
+      widget.load(selection).timeout(const Duration(seconds: 10));
+
+  // The server reports only the kind of unavailable service. Re-read the
+  // available IDs, then ask the server to price just the remaining selection.
+  Future<void> _propose(
+    VenueServiceSelection original,
+    VenueSelectionProblem cause,
+  ) async {
+    final available = await _fetch((
+      mealPackageId: null,
+      extraServiceIds: const [],
+    ));
+    if (!mounted || _accountChanged) return;
+    final removed = <String>[];
+    final meal = original.mealPackageId;
+    final keepMeal =
+        meal != null && available.mealPackages.any((p) => p.id == meal);
+    if (meal != null && !keepMeal) {
+      removed.add(
+        _packages.where((p) => p.id == meal).firstOrNull?.name ??
+            'Yemek paketi',
+      );
+    }
+    final extras = <String>[];
+    for (final id in original.extraServiceIds) {
+      if (available.extraServices.any((s) => s.id == id)) {
+        extras.add(id);
+      } else {
+        removed.add(
+          _services.where((s) => s.id == id).firstOrNull?.name ?? 'Ek hizmet',
+        );
+      }
+    }
+    if (removed.isEmpty) throw cause;
+    final VenueServiceSelection remaining = (
+      mealPackageId: keepMeal ? meal : null,
+      extraServiceIds: extras,
+    );
+    final priced = !keepMeal && extras.isEmpty
+        ? available
+        : await _fetch(remaining);
+    if (!mounted || _accountChanged) return;
+    setState(() {
+      _availabilityChanged = true;
+      _proposal = (preview: priced, selection: remaining, removed: removed);
+      _loading = false;
+    });
+  }
+
   Future<void> _load(VenueServiceSelection selection) async {
     if (_loading || _continuing || _accountChanged) return;
     setState(() {
       _loading = true;
       _selection = selection;
+      _proposal = null;
       _preview = null;
       _error = null;
     });
     try {
-      final preview = await widget
-          .load(selection)
-          .timeout(const Duration(seconds: 10));
+      final VenueSelectionPreview preview;
+      try {
+        preview = await _fetch(selection);
+      } on VenueSelectionProblem catch (problem) {
+        if (problem != VenueSelectionProblem.mealUnavailable &&
+            problem != VenueSelectionProblem.extraServiceUnavailable) {
+          rethrow;
+        }
+        if (mounted && !_accountChanged) await _propose(selection, problem);
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _packages = preview.mealPackages;
@@ -205,6 +293,56 @@ class _VenueSelectionPreviewSheetState
         ),
       );
     }
+    if (_proposal case final proposal?) {
+      return SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Hizmetler değişti', style: CelebrationTheme.heading),
+              const SizedBox(height: 8),
+              Text(
+                widget.venueName,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              BookingPanel(
+                tinted: true,
+                children: [
+                  for (final name in proposal.removed)
+                    BookingLine(
+                      Icons.info_outline,
+                      '$name artık sunulmuyor.',
+                      tone: CelebrationTheme.amber,
+                      strong: true,
+                    ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Bu saat için kalan seçenekleri ve yeni toplamı kontrol et. Henüz rezervasyon yapılmadı.',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              VenueSelectionDetails(
+                preview: proposal.preview,
+                selection: proposal.selection,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => _load(proposal.selection),
+                child: const Text('Seçimi güncelle'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Vazgeç'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (_review case final review?) {
       return _BookingReview(
         venueName: widget.venueName,
@@ -229,7 +367,7 @@ class _VenueSelectionPreviewSheetState
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  _SelectionTotal(preview),
+                  VenueSelectionTotal(preview),
                   if (widget.accountStep != null) ...[
                     const SizedBox(height: 10),
                     FilledButton(
@@ -299,6 +437,11 @@ class _VenueSelectionPreviewSheetState
           ),
         ),
         const SizedBox(height: 16),
+        if (widget.searchEstimate case final estimate?
+            when !_availabilityChanged) ...[
+          _EstimatePanel(estimate),
+          const SizedBox(height: 16),
+        ],
         if (_packages.isNotEmpty) ...[
           InputDecorator(
             decoration: const InputDecoration(
@@ -377,7 +520,7 @@ class _VenueSelectionPreviewSheetState
         if (_loading)
           const BookingLoading('Seçim kontrol ediliyor')
         else if (_preview case final preview?)
-          _PreviewInformation(
+          VenueSelectionDetails(
             preview: preview,
             selection: _selection,
             showTotal: false,
@@ -393,7 +536,9 @@ class _VenueSelectionPreviewSheetState
               VenueSelectionProblem.extraServiceUnavailable => 'Seçtiğin ek hizmetlerden biri bu etkinlik için artık uygun değil. Hizmet seçimini gözden geçir.',
               _ => 'Seçim kontrol edilemedi. Tekrar deneyebilirsin.',
             },
-            onRetry: _error is VenueSelectionProblem
+            onRetry:
+                _error == VenueSelectionProblem.unavailable ||
+                    _error == VenueSelectionProblem.priceMissing
                 ? null
                 : () => _load(_selection),
           ),
@@ -442,7 +587,7 @@ class _BookingReview extends StatelessWidget {
                 'Seçiminden sonraki kontrolde toplam değişti. Önceki toplam '
                 '${formatVenuePrice(context, previousTotalKurus)}.',
               ),
-            _PreviewInformation(preview: preview, selection: selection),
+            VenueSelectionDetails(preview: preview, selection: selection),
             const SizedBox(height: 16),
             Text('Rezervasyon iletişimi', style: type.titleMedium),
             Text(contact.fullName),
@@ -466,89 +611,93 @@ class _BookingReview extends StatelessWidget {
   }
 }
 
-class _PreviewInformation extends StatelessWidget {
-  const _PreviewInformation({
-    required this.preview,
-    required this.selection,
-    this.showTotal = true,
-  });
-  final bool showTotal;
-
-  final VenueSelectionPreview preview;
-  final VenueServiceSelection selection;
+class _EstimatePanel extends StatelessWidget {
+  const _EstimatePanel(this.estimate);
+  final VenueSearchEstimate estimate;
 
   @override
   Widget build(BuildContext context) {
-    final candidate = preview.candidate;
-    final start = formatVenueDateTime(context, candidate.localStart);
-    final end = formatVenueDateTime(context, candidate.localEnd);
-    final cleaning = formatVenueDateTime(context, candidate.localCleaningEnd);
-    final price = formatVenuePrice(context, candidate.sectionPriceKurus!);
-    final type = Theme.of(context).textTheme;
-
+    final components = [
+      'Bölüm',
+      for (final service in estimate.included)
+        if (service != VenueSearchService.food) service.label,
+    ];
     return BookingPanel(
+      tinted: true,
       children: [
-        Text(candidate.sectionName, style: type.titleMedium),
-        BookingLine(Icons.people_outline, '${preview.peopleCount} kişi'),
-        BookingLine(Icons.schedule_rounded, 'Etkinlik $start – $end'),
-        BookingLine(
-          Icons.cleaning_services_outlined,
-          'Temizlik bitişi $cleaning',
-        ),
-        const Divider(height: 22),
-        Text('Güncel bölüm ücreti $price', style: type.titleSmall),
-        for (final package in preview.mealPackages)
-          if (package.id == selection.mealPackageId)
-            BookingLine(Icons.restaurant_rounded, package.name),
-        if (preview.mealPriceKurus case final mealPrice?)
-          Text(
-            'Yemek ${preview.peopleCount} kişi × '
-            '${formatVenuePrice(context, preview.mealUnitPriceKurus!)} = '
-            '${formatVenuePrice(context, mealPrice)}',
+        Text(
+          'Aramadaki tahmin ${formatVenuePrice(context, estimate.totalKurus)}',
+          style: const TextStyle(
+            color: CelebrationTheme.berry,
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
           ),
-        for (final service in preview.extraServices)
-          if (selection.extraServiceIds.contains(service.id))
-            BookingLine(
-              Icons.check_circle_outline,
-              '${service.name} ${formatVenuePrice(context, service.priceKurus)}',
-              tone: CelebrationTheme.sage,
-            ),
-        if (showTotal) ...[const Divider(height: 20), _SelectionTotal(preview)],
+        ),
+        BookingLine(
+          Icons.receipt_long_outlined,
+          components.join(' + '),
+          tone: CelebrationTheme.ink,
+        ),
+        if (estimate.included.contains(VenueSearchService.food))
+          const BookingLine(
+            Icons.restaurant_rounded,
+            'Yemek paketi tahmine dahil değil.',
+          ),
+        if (estimate.missing.isNotEmpty)
+          BookingLine(
+            Icons.info_outline,
+            'Bu saatte sunulmuyor · ${estimate.missing.map((s) => s.label).join(', ')}',
+            tone: CelebrationTheme.amber,
+          ),
+        const SizedBox(height: 4),
+        const Text(
+          'Bölüm ücretine yalnızca aşağıda seçtiğin hizmetler eklenir.',
+          style: TextStyle(fontSize: 13, color: CelebrationTheme.muted),
+        ),
       ],
     );
   }
 }
 
-class _SelectionTotal extends StatelessWidget {
-  const _SelectionTotal(this.preview);
+class _BudgetDialog extends StatelessWidget {
+  const _BudgetDialog(this.preview);
   final VenueSelectionPreview preview;
+
   @override
   Widget build(BuildContext context) {
-    final difference = preview.budgetDifferenceKurus;
-    final budget = switch (preview.budgetComparison) {
-      VenueBudgetComparison.noBudget => null,
-      VenueBudgetComparison.within => 'Arama bütçesi içinde.',
-      VenueBudgetComparison.aboveMax =>
-        'Arama bütçesini ${formatVenuePrice(context, difference!)} aşıyor.',
-      VenueBudgetComparison.belowMin =>
-        'Alt bütçe sınırının ${formatVenuePrice(context, difference!)} altında.',
-    };
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        BookingTotal(formatVenuePrice(context, preview.totalKurus)),
-        if (budget != null)
-          BookingLine(
-            Icons.account_balance_wallet_outlined,
-            budget,
-            tone: preview.budgetComparison == VenueBudgetComparison.within
-                ? CelebrationTheme.sage
-                : CelebrationTheme.amber,
-            strong: true,
+    final limit = preview.totalKurus - preview.budgetDifferenceKurus!;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      backgroundColor: CelebrationTheme.cream,
+      surfaceTintColor: Colors.transparent,
+      title: Text(
+        'Bütçe aşıldı',
+        style: CelebrationTheme.heading.copyWith(fontSize: 25),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Üst sınır ${formatVenuePrice(context, limit)}'),
+          const SizedBox(height: 6),
+          VenueSelectionTotal(preview),
+          const Divider(height: 24),
+          const Text(
+            'Seçimini değiştirebilir veya bu tutarla devam edebilirsin. Bu adımda rezervasyon oluşmaz.',
           ),
-      ],
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Seçime dön'),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Bu tutarla devam et'),
+          ),
+        ],
+      ),
     );
   }
 }

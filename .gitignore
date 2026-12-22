@@ -64,6 +64,7 @@ key.properties
 *.db-wal
 *.db-shm
 ak36-v*.json
+paired-100-*.json
 ak37-*.json
 supabase/.temp/
 supabase/.branches/

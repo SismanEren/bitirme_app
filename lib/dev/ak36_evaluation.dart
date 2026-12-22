@@ -3,26 +3,40 @@ import 'dart:io';
 
 import '../features/venues/data/local_search_draft.dart';
 import 'ak36_cases.dart';
+import 'paired_cases.dart';
 import 'ak36_cases_v2.dart';
 
 typedef Fields = Map<String, dynamic>;
 const _modelVersion = {
   'modelId': 'gemini-3.5-flash-lite',
-  'promptVersion': 'extract-tr-v1',
   'schemaVersion': 'ai-extraction-v1',
 };
-const akVersion = {..._modelVersion, 'set': 'AK36-v1'};
+const akVersion = {
+  ..._modelVersion,
+  'promptVersion': 'extract-tr-v1',
+  'set': 'AK36-v1',
+};
 const akVersionV2 = {
   ..._modelVersion,
+  'promptVersion': 'extract-tr-v1',
   'set': 'AK36-v2',
   'validatorVersion': 'tr-v2',
 };
-DateTime akReference(Map data, {bool v2 = false}) {
-  if (v2 && data['validatorVersion'] != akVersionV2['validatorVersion']) {
+const pairedVersion = {
+  ..._modelVersion,
+  'set': pairedSetId,
+  'promptVersion': 'extract-tr-v2',
+  'validatorVersion': 'tr-v3',
+};
+
+DateTime akReference(Map data, {bool v2 = false, bool paired = false}) {
+  final version = paired ? pairedVersion : (v2 ? akVersionV2 : akVersion);
+  if ((paired || v2) &&
+      data['validatorVersion'] != version['validatorVersion']) {
     throw const FormatException();
   }
   for (final k in ['modelId', 'promptVersion', 'schemaVersion']) {
-    if (data[k] != akVersion[k]) throw const FormatException();
+    if (data[k] != version[k]) throw const FormatException();
   }
   final ref = data['referenceDateTime'];
   if (data['timeZone'] != 'Europe/Istanbul' ||
@@ -60,24 +74,59 @@ List<String> akDiff(Fields expected, Fields actual) {
   ];
 }
 
-// Dedicated, device-local research file for the 20 immutable fictional cases.
+Fields get pairedManifest => {
+  ...pairedVersion,
+  'localVersion': 'rules-v1',
+  'timeZone': 'Europe/Istanbul',
+  'cases': [for (final c in pairedCases) c.manifest],
+};
+
+Fields sharedFields(Fields raw) => {...raw}
+  ..remove('flags')
+  ..remove('state');
+
+// Dedicated device-local research files for the frozen fictional cases.
 // Append attempts and explicit corrections separately. Never save auth or free text.
 class AkLog {
-  AkLog._(this.file, this.events, this.v2);
+  AkLog._(this.file, this.events, this.v2, this.paired);
+  final bool paired;
+  int get localCorrect => events
+      .where(
+        (e) => e['kind'] == 'first' && e['local']?['diff']?.isEmpty == true,
+      )
+      .length;
   final bool v2;
-  List<AkCase> get cases => v2 ? akCasesV2 : akCases;
+  List<AkCase> get cases => paired
+      ? pairedCases
+      : v2
+      ? akCasesV2
+      : akCases;
   final File file;
   final List<Fields> events;
 
-  static Future<AkLog> open(File file, {bool v2 = false}) async {
-    if (!await file.exists()) return AkLog._(file, [], v2);
+  static Future<AkLog> open(
+    File file, {
+    bool v2 = false,
+    bool paired = false,
+  }) async {
+    v2 = v2 || paired;
+    if (!await file.exists()) return AkLog._(file, [], v2, paired);
     final data = jsonDecode(await file.readAsString()) as Fields;
-    if ((v2 ? akVersionV2 : akVersion).entries.any(
-      (e) => data[e.key] != e.value,
-    )) {
+    if ((paired
+            ? pairedManifest
+            : v2
+            ? akVersionV2
+            : akVersion)
+        .entries
+        .any((e) => jsonEncode(data[e.key]) != jsonEncode(e.value))) {
       throw const FormatException();
     }
-    return AkLog._(file, (data['events'] as List).cast<Fields>().toList(), v2);
+    return AkLog._(
+      file,
+      (data['events'] as List).cast<Fields>().toList(),
+      v2,
+      paired,
+    );
   }
 
   Fields? first(AkCase c) =>
@@ -99,7 +148,11 @@ class AkLog {
     final temp = File('${file.path}.tmp');
     await temp.writeAsString(
       jsonEncode({
-        ...(v2 ? akVersionV2 : akVersion),
+        ...(paired
+            ? pairedManifest
+            : v2
+            ? akVersionV2
+            : akVersion),
         'events': [...events, event],
       }),
       flush: true,
@@ -123,7 +176,24 @@ class AkLog {
     final expected = c.expected(
       reference.toUtc().add(const Duration(hours: 3)),
     );
+    Fields? local;
+    Fields? validation;
+    if (paired) {
+      final clock = Stopwatch()..start();
+      final draft = parseLocalSearch(c.text, now: reference);
+      clock.stop();
+      final fields = sharedFields(akFields(draft, [], ''));
+      local = {
+        'actual': fields,
+        'ms': clock.elapsedMilliseconds,
+        'us': clock.elapsedMicroseconds,
+        'diff': akDiff(expected, fields),
+      };
+      validation = {'flags': actual['flags'], 'state': actual['state']};
+      actual = sharedFields(actual);
+    }
     return _save(c, {
+      if (paired) ...{'local': local, 'validation': validation},
       'kind': 'first',
       'ms': ms,
       'referenceUtc': reference.toUtc().toIso8601String(),

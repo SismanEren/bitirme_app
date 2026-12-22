@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../../design/celebration_theme.dart';
 import '../../dev/ak36_screen.dart';
+import '../auth/auth_session_controller.dart';
+import '../auth/session_panel.dart';
 import 'data/local_search_draft.dart';
 import 'data/gemini_search.dart';
 import 'venue_catalog_view_model.dart';
@@ -17,7 +19,7 @@ typedef _Transfer = ({VenueSearchDraft draft, String text});
 
 /// Only the explicit transfer action can
 /// return a draft, and the normal filter form still owns the search.
-Future<VenueSearchDraft?> showVenueAiSearchProbe(BuildContext context) async {
+Future<VenueSearchDraft?> showSmartSearch(BuildContext context) async {
   final model = context.read<VenueCatalogViewModel>();
   final initialText = model.lastTransferredSearchText;
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -30,7 +32,7 @@ Future<VenueSearchDraft?> showVenueAiSearchProbe(BuildContext context) async {
           ? Duration.zero
           : const Duration(milliseconds: 230),
       pageBuilder: (_, _, _) =>
-          _SearchPreview(initialText: initialText, extract: model.extract),
+          _SmartSearchScreen(initialText: initialText, extract: model.extract),
       transitionsBuilder: (_, animation, _, page) {
         final progress = animation.drive(
           CurveTween(curve: Curves.easeOutCubic),
@@ -117,16 +119,16 @@ enum _Plan {
   };
 }
 
-class _SearchPreview extends StatefulWidget {
-  const _SearchPreview({required this.initialText, required this.extract});
+class _SmartSearchScreen extends StatefulWidget {
+  const _SmartSearchScreen({required this.initialText, required this.extract});
   final DraftExtractor? extract;
   final String initialText;
 
   @override
-  State<_SearchPreview> createState() => _SearchPreviewState();
+  State<_SmartSearchScreen> createState() => _SmartSearchScreenState();
 }
 
-class _SearchPreviewState extends State<_SearchPreview> {
+class _SmartSearchScreenState extends State<_SmartSearchScreen> {
   late final _input = TextEditingController.fromValue(
     TextEditingValue(
       text: widget.initialText,
@@ -136,7 +138,7 @@ class _SearchPreviewState extends State<_SearchPreview> {
   final _scroll = ScrollController();
   VenueSearchDraft? _draft;
   bool _busy = false;
-  bool _cloud = false;
+  late bool _cloud = widget.extract != null;
   bool _slow = false;
   int _version = 0;
   String? _error;
@@ -193,9 +195,10 @@ class _SearchPreviewState extends State<_SearchPreview> {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (dialog) => AlertDialog(
+            scrollable: true,
             title: const Text('Gemini ile taslak hazırla'),
             content: const Text(
-              'Plan metnin Google Gemini’ye gönderilecek. Ücretsiz hizmette metin model geliştirmede kullanılabilir. Bu deneme 18 yaş ve üzeri içindir. Yalnızca kurgusal, kişisel bilgi içermeyen bir plan gönder.',
+              'Plan metnin Google Gemini’ye gönderilecek. Ücretsiz hizmette metin model geliştirmede kullanılabilir. Bu özellik 18 yaş ve üzeri içindir. Yalnızca kurgusal, kişisel bilgi içermeyen bir plan gönder.',
             ),
             actions: [
               TextButton(
@@ -280,6 +283,9 @@ class _SearchPreviewState extends State<_SearchPreview> {
   Widget build(BuildContext context) {
     final draft = _draft;
     final editing = draft == null;
+    final session = context.watch<AuthSessionController?>();
+    final needsLogin =
+        _cloud && session != null && session.signedInUserId == null;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
       appBar: AppBar(
@@ -292,10 +298,7 @@ class _SearchPreviewState extends State<_SearchPreview> {
               widget.extract != null &&
               editing &&
               !_busy)
-            TextButton(
-              onPressed: _openMeasurement,
-              child: const Text('Ölçüm'),
-            ),
+            TextButton(onPressed: _openMeasurement, child: const Text('Ölçüm')),
           Container(
             margin: const EdgeInsets.only(right: 16),
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -304,11 +307,7 @@ class _SearchPreviewState extends State<_SearchPreview> {
               borderRadius: BorderRadius.circular(32),
             ),
             child: Text(
-              _cloud
-                  ? 'Gemini'
-                  : widget.extract == null
-                  ? 'Önizleme'
-                  : 'Cihazda',
+              _cloud ? 'Gemini' : 'Cihazda',
               style: const TextStyle(
                 color: CelebrationTheme.berry,
                 fontSize: 12,
@@ -376,7 +375,11 @@ class _SearchPreviewState extends State<_SearchPreview> {
                             const SizedBox(height: 14),
                           ],
                           _Composer(controller: _input, busy: _busy),
-                          if (kDebugMode && _cloud && !_busy && _error == null)
+                          if (kDebugMode &&
+                              const bool.fromEnvironment('AK36') &&
+                              _cloud &&
+                              !_busy &&
+                              _error == null)
                             ValueListenableBuilder(
                               valueListenable: _input,
                               builder: (_, value, _) => TextButton.icon(
@@ -390,7 +393,7 @@ class _SearchPreviewState extends State<_SearchPreview> {
                                 label: const Text('Göndermeden kesintiyi dene'),
                               ),
                             ),
-                          if (_error case final message?) ...[
+                          if (_error case final message? when !needsLogin) ...[
                             const SizedBox(height: 10),
                             Semantics(
                               liveRegion: true,
@@ -437,8 +440,8 @@ class _SearchPreviewState extends State<_SearchPreview> {
                             const SizedBox(height: 16),
                             Text(
                               _cloud
-                                  ? '18+ deneme · Yalnızca kurgusal planlar kullan. Metnin onayınla Google Gemini’ye gönderilir.'
-                                  : 'Bu önizleme cihazında çalışır. Yazdığın metin Gemini’ye gönderilmez.',
+                                  ? '18+ · Yalnızca kurgusal planlar kullan. Metnin onayınla Google Gemini’ye gönderilir.'
+                                  : 'Planın cihazında işlenir. Yazdığın metin Gemini’ye gönderilmez.',
                               style: const TextStyle(
                                 color: CelebrationTheme.muted,
                                 fontSize: 12,
@@ -504,7 +507,31 @@ class _SearchPreviewState extends State<_SearchPreview> {
                 const Divider(height: 1),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
-                  child: editing
+                  child: editing && needsLogin && !_busy
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text(
+                              'Gemini için giriş yap. Cihazda arama için giriş gerekmez.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: CelebrationTheme.muted,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            SessionPanel(
+                              controller: session,
+                              showSignOut: false,
+                            ),
+                            TextButton(
+                              onPressed: _local,
+                              child: const Text('Cihazda devam et'),
+                            ),
+                          ],
+                        )
+                      : editing
                       ? ValueListenableBuilder(
                           valueListenable: _input,
                           builder: (_, value, _) => FilledButton.icon(

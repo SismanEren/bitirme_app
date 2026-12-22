@@ -4,7 +4,7 @@ import 'package:bitirme_app/features/venues/data/gemini_search.dart';
 import 'package:bitirme_app/features/venues/data/venue_catalog_repository.dart';
 import 'package:bitirme_app/features/venues/data/local_search_draft.dart'
     show UnfilteredRequest;
-import 'package:bitirme_app/features/venues/venue_ai_search_probe_dialog.dart';
+import 'package:bitirme_app/features/venues/smart_search_screen.dart';
 import 'package:bitirme_app/features/venues/venue_catalog_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -103,7 +103,7 @@ void main() {
   });
 
   testWidgets(
-    'outage demo keeps the edited plan and prepares it locally without sending',
+    'switching to device keeps the edited plan and prepares it locally without sending',
     (tester) async {
       tester.view.physicalSize = const Size(360, 640);
       tester.view.devicePixelRatio = 1;
@@ -114,7 +114,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues:
                 (filter, {required sort, required wantedServices}) async {
                   searches.add(filter);
@@ -139,7 +138,7 @@ void main() {
       final field = find.byKey(const ValueKey('search-description'));
       final simulate = find.text('Göndermeden kesintiyi dene');
       expect(simulate, findsNothing);
-      await tap(find.text('Gemini').first);
+      expect(find.text('Gemini ile hazırla'), findsOneWidget);
       await tap(find.text('Ek istekler'));
       final edited = tester
           .widget<TextField>(field)
@@ -148,11 +147,9 @@ void main() {
           .replaceFirst('16 kişilik', '18 kişilik');
       await tester.enterText(field, edited);
       await tester.pumpAndSettle();
-      expect(simulate, findsOneWidget);
-      await tap(simulate);
+      expect(simulate, findsNothing);
+      await tap(find.text('Cihazda').last);
       expect(find.byType(AlertDialog), findsNothing);
-      expect(tester.widget<TextField>(field).controller!.text, edited);
-      await tap(find.text('Cihazda devam et'));
       expect(tester.widget<TextField>(field).controller!.text, edited);
       expect(simulate, findsNothing);
       expect(find.text('Cihazda devam et'), findsNothing);
@@ -179,7 +176,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: VenueCatalogScreen(
-            enableAiSearchProbe: true,
             loadVenues: (
               filter, {
               required sort,
@@ -206,7 +202,7 @@ void main() {
       final field = find.byKey(const ValueKey('search-description'));
       await tester.enterText(field, plan);
       await tester.pumpAndSettle();
-      await tap(find.text('Gemini').first);
+      expect(find.text('Gemini ile hazırla'), findsOneWidget);
       await tester.tap(find.text('Gemini ile hazırla'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -234,7 +230,10 @@ void main() {
         await tap(find.text('Cihazda devam et'));
       }
       expect(tester.widget<TextField>(field).controller!.text, plan);
-      expect(find.text('Taslağı hazırla'), findsOneWidget);
+      expect(
+        find.text(mode == 'ok' ? 'Gemini ile hazırla' : 'Taslağı hazırla'),
+        findsOneWidget,
+      );
       expect(calls, 1);
     });
   }
@@ -247,7 +246,6 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: VenueCatalogScreen(
-              enableAiSearchProbe: true,
               loadVenues:
                   (filter, {required sort, required wantedServices}) async {
                     searches.add(filter);
@@ -293,7 +291,7 @@ void main() {
         }
 
         await tap(find.byType(SmartSearchEntry).hitTestable());
-        await tap(find.text('Gemini').first);
+        expect(find.text('Gemini ile hazırla'), findsOneWidget);
         await tap(find.text('Akşam'));
         await tester.tap(find.text('Gemini ile hazırla'));
         await tester.pump();

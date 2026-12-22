@@ -4,19 +4,4 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application>
-        <activity android:name=".MainActivity">
-            <!-- The Auth coordinator will own callback handling. -->
-            <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="tr.bitirmeapp.dev"
-                    android:host="auth"
-                    android:path="/callback" />
-            </intent-filter>
-        </activity>
-    </application>
 </manifest>

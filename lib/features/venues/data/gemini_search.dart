@@ -30,12 +30,18 @@ class PilotQuota {
 }
 
 class SearchIssue implements Exception {
-  const SearchIssue(this.message, {this.quota, this.overloaded = false});
+  const SearchIssue(
+    this.message, {
+    this.quota,
+    this.overloaded = false,
+    this.invalidDraft = false,
+  });
   const SearchIssue.capacity(this.quota)
-    : overloaded = true,
+    : invalidDraft = false,
+      overloaded = true,
       message =
           'Gemini şu an yoğun. Biraz bekleyip tekrar dene veya cihazda devam et.';
-  final bool overloaded;
+  final bool overloaded, invalidDraft;
   final String message;
   final PilotQuota? quota;
 
@@ -43,7 +49,7 @@ class SearchIssue implements Exception {
     final q = PilotQuota.read(value);
     if (q == null || q.waitSeconds == 0) {
       return const SearchIssue(
-        'Deneme sınırına ulaşıldı. Daha sonra tekrar dene.',
+        'Arama sınırına ulaşıldı. Daha sonra tekrar dene.',
       );
     }
     return SearchIssue(
@@ -114,17 +120,23 @@ class GeminiSearch {
       if (details is Map && error == 'provider_overloaded') {
         throw SearchIssue.capacity(PilotQuota.read(details['quota']));
       }
+      if (error == 'invalid') {
+        throw const SearchIssue(
+          'Güvenilir bir taslak çıkarılamadı. Planını daha açık yazabilirsin.',
+          invalidDraft: true,
+        );
+      }
       throw SearchIssue(switch (error) {
         'not_configured' ||
         'provider_config' => 'Gemini bağlantı ayarları henüz hazır değil.',
         'busy' => 'Devam eden bir istek var. Tamamlandıktan sonra tekrar dene.',
         'provider_limit' =>
           'Gemini istek sınırına ulaştı. Bir süre sonra tekrar dene.',
-        'paused' => 'Gemini denemesi durduruldu. Yeni istekler için sunucu kontrolü gerekiyor.',
+        'paused' =>
+          'Gemini geçici olarak kullanılamıyor. Cihazda devam edebilirsin.',
         'personal' => 'Telefon ve e-posta gibi kişisel bilgileri kaldır.',
         'clock' => 'Cihazın tarih ve saatini kontrol et.',
-        'invalid' =>
-          'Güvenilir bir taslak çıkarılamadı. Planını daha açık yazabilirsin.',
+
         _ =>
           e.status == 401
               ? 'Gemini için yeniden giriş yap.'

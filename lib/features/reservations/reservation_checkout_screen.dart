@@ -9,6 +9,7 @@ import '../auth/auth_session_controller.dart';
 import '../venues/venue_format.dart';
 import 'data/reservation_operation.dart';
 import 'data/reservation_quote.dart';
+import 'quote_approval.dart';
 import 'reservation_confirmation_coordinator.dart';
 
 class ReservationCheckoutScreen extends StatefulWidget {
@@ -21,6 +22,7 @@ class ReservationCheckoutScreen extends StatefulWidget {
     this.onOpenReservations,
     this.previewAction,
     this.previousTotalKurus,
+    this.onConfirmed,
   });
 
   final AuthSessionController session;
@@ -28,6 +30,7 @@ class ReservationCheckoutScreen extends StatefulWidget {
   final String ownerId;
   final Future<ReservationQuote> Function()? loadQuote;
   final int? previousTotalKurus;
+  final VoidCallback? onConfirmed;
   final VoidCallback? onOpenReservations;
   final Widget? previewAction;
 
@@ -45,7 +48,6 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
   bool get _busy => _progress != null;
   String? _failedRequestId;
   bool _submitted = false;
-  bool _acknowledged = false;
   String? _message;
 
   @override
@@ -103,18 +105,24 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
     }
   }
 
-  Future<void> _submit(ReservationQuote quote) async {
+  Future<void> _submit(
+    ReservationQuote quote,
+    int acceptedKurus,
+    bool cancellationAccepted,
+  ) async {
     if (_submitted ||
         _ownerLost ||
         _busy ||
-        (quote.requiresNoCancellationAcknowledgement && !_acknowledged)) {
+        acceptedKurus != quote.totalKurus ||
+        (quote.requiresNoCancellationAcknowledgement &&
+            !cancellationAccepted)) {
       return;
     }
     _submitted = true;
     await _readResult(
       () => widget.coordinator.submit(
         quote.id,
-        acknowledgeNoCustomerCancellation: _acknowledged,
+        acknowledgeNoCustomerCancellation: cancellationAccepted,
       ),
       progress: 'Rezervasyon onaylanıyor…',
     );
@@ -130,7 +138,12 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
       await widget.coordinator.markPresented(update);
       if (!mounted || _ownerLost) return;
       if (_quote != null) {
-        Navigator.of(context).pop();
+        if (widget.onConfirmed != null &&
+            update.result.reservationStatus == BookingStatus.confirmed) {
+          widget.onConfirmed!();
+        } else {
+          Navigator.of(context).pop();
+        }
       } else {
         _update = null;
         _pending = widget.coordinator.listPending();
@@ -243,6 +256,16 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
           }
           if (snapshot.data case final data?) {
             return _quoteDetails(context, data);
+          }
+          if (snapshot.error case PostgrestException(
+            message: 'meal_package_not_available' ||
+                'extra_service_not_available',
+          )) {
+            return BookingNotice(
+              'Seçtiğin hizmetlerden biri artık bu saat için sunulmuyor. Güncel seçenekleri ve toplamı kontrol et.',
+              actionLabel: 'Seçime dön',
+              onRetry: () => Navigator.of(context).maybePop(),
+            );
           }
           return BookingNotice(_quoteError(snapshot.error));
         },
@@ -360,13 +383,6 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
               ),
             const Divider(height: 24),
             BookingTotal(price(quote.totalKurus)),
-            if (previous != null && previous != quote.totalKurus)
-              BookingLine(
-                Icons.info_outline,
-                'Önceki toplam ${price(previous)}. Güncel tutarı kontrol et.',
-                tone: CelebrationTheme.amber,
-                strong: true,
-              ),
           ],
         ),
         const SizedBox(height: 12),
@@ -400,27 +416,20 @@ class _ReservationCheckoutScreenState extends State<ReservationCheckoutScreen> {
           ],
         ),
         const SizedBox(height: 12),
-        if (!_submitted && quote.requiresNoCancellationAcknowledgement)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text(
-              'Bu rezervasyonu müşteri olarak iptal edemeyeceğimi anladım.',
+        if (!_submitted) ...[
+          QuoteApproval(
+            key: ValueKey(quote.id),
+            previousKurus: previous,
+            totalKurus: quote.totalKurus,
+            cannotCancel: quote.requiresNoCancellationAcknowledgement,
+            onConfirm: (amount, accepted) => _submit(quote, amount, accepted),
+          ),
+          if (previous != null && previous != quote.totalKurus)
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child: const Text('Seçime dön'),
             ),
-            value: _acknowledged,
-            onChanged: _busy
-                ? null
-                : (value) => setState(() => _acknowledged = value ?? false),
-          ),
-        if (!_submitted)
-          FilledButton(
-            onPressed:
-                _busy ||
-                    (quote.requiresNoCancellationAcknowledgement &&
-                        !_acknowledged)
-                ? null
-                : () => _submit(quote),
-            child: const Text('Rezervasyonu kesinleştir'),
-          ),
+        ],
       ],
     );
   }

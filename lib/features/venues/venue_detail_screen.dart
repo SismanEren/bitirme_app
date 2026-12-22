@@ -14,6 +14,8 @@ import 'venue_format.dart';
 import 'venue_reviews_section.dart';
 import 'venue_selection_preview_sheet.dart';
 
+part 'venue_availability.dart';
+
 class VenueDetailScreen extends StatelessWidget {
   const VenueDetailScreen({
     super.key,
@@ -77,14 +79,29 @@ class VenueDetailScreen extends StatelessWidget {
       },
       child: Provider<VenueAccountStep?>.value(
         value: accountStep,
-        child: _VenueDetailBody(preview: search, loadReviews: loadReviews),
+        child: _VenueDetailBody(
+          preview: search,
+          loadReviews: loadReviews,
+          availability: (detail) => VenueAvailability(
+            venue: detail,
+            loadCandidates: loadCandidates,
+            loadSelection: loadSelection,
+            accountStep: accountStep,
+          ),
+        ),
       ),
     );
   }
 }
 
 class _VenueDetailBody extends StatelessWidget {
-  const _VenueDetailBody({required this.preview, required this.loadReviews});
+  const _VenueDetailBody({
+    required this.preview,
+    required this.loadReviews,
+    required this.availability,
+  });
+
+  final Widget Function(VenueDetail) availability;
 
   final VenueSearchPreview? preview;
   final VenueReviewsLoader loadReviews;
@@ -113,6 +130,7 @@ class _VenueDetailBody extends StatelessWidget {
             detail: model.detail!,
             preview: preview,
             loadReviews: loadReviews,
+            availability: availability,
           ),
         },
       ),
@@ -125,8 +143,10 @@ class _VenueInformation extends StatelessWidget {
     required this.detail,
     required this.preview,
     required this.loadReviews,
+    required this.availability,
   });
 
+  final Widget Function(VenueDetail) availability;
   final VenueDetail detail;
   final VenueSearchPreview? preview;
   final VenueReviewsLoader loadReviews;
@@ -201,6 +221,27 @@ class _VenueInformation extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(detail.description, style: type.bodyMedium),
+                  if (preview == null && detail.sections.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.event_available_outlined),
+                        label: const Text('Müsaitlik kontrolü'),
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => Scaffold(
+                              appBar: AppBar(title: Text(detail.name)),
+                              body: SafeArea(
+                                child: ListView(
+                                  padding: const EdgeInsets.all(16),
+                                  children: [availability(detail)],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (preview?.filter case (
                     eventTime: final time?,
                     peopleCount: final count?,
@@ -335,7 +376,9 @@ class _VenueCandidateCard extends StatelessWidget {
     required this.wantedServices,
     required this.venueName,
     required this.previewSelection,
+    this.afterSelection,
   });
+  final VoidCallback? afterSelection;
 
   final VenueCandidate candidate;
   final Set<VenueSearchService> wantedServices;
@@ -419,17 +462,31 @@ class _VenueCandidateCard extends StatelessWidget {
           if (previewSelection case final select?) ...[
             const SizedBox(height: 14),
             FilledButton(
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                useSafeArea: true,
-                backgroundColor: CelebrationTheme.cream,
-                builder: (_) => VenueSelectionPreviewSheet(
-                  venueName: venueName,
-                  load: (services) => select(candidate, services),
-                  accountStep: context.read<VenueAccountStep?>(),
-                ),
-              ),
+              onPressed: () async {
+                final accountStep = context.read<VenueAccountStep?>();
+                await showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  backgroundColor: CelebrationTheme.cream,
+                  builder: (_) => VenueSelectionPreviewSheet(
+                    venueName: venueName,
+                    searchEstimate: estimate == null || wantedServices.isEmpty
+                        ? null
+                        : (
+                            totalKurus: estimate,
+                            included: included,
+                            missing: candidate.missingServices,
+                          ),
+                    load: (services) => select(candidate, services),
+                    accountStep: accountStep,
+                  ),
+                );
+                if (context.mounted &&
+                    ModalRoute.of(context)?.isCurrent != false) {
+                  afterSelection?.call();
+                }
+              },
               child: const Text('Seç ve ücreti kontrol et'),
             ),
           ],

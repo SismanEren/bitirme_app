@@ -9,12 +9,13 @@ import '../design/celebration_theme.dart';
 import '../features/venues/data/gemini_search.dart';
 import '../features/venues/data/local_search_draft.dart';
 import 'ak36_cases.dart';
+import 'paired_cases.dart';
 import 'ak36_evaluation.dart';
 
 Future<String?> openAk36(BuildContext context) async {
   final log = () async {
     final dir = await getDatabasesPath();
-    return AkLog.open(File('$dir/ak36-v2.json'), v2: true);
+    return AkLog.open(File('$dir/$pairedSetId.json'), paired: true);
   }();
   return Navigator.of(context).push<String>(
     MaterialPageRoute<String>(
@@ -79,7 +80,7 @@ class _AkScreenState extends State<AkScreen> {
     waitSeconds = quota?.waitSeconds ?? 0;
     daily = quota?.daily ?? false;
     // A pause applies to the entire round, even if the user changes examples.
-    // No automatic requests. A successful draft resets the delay.
+    // A new round requires explicit consent. A successful draft resets the delay.
     waitingForCapacity = overloaded && !daily && waitSeconds < nextDelay;
     if (waitingForCapacity) waitSeconds = nextDelay;
     if (overloaded) nextDelay = (nextDelay * 2).clamp(15, 60);
@@ -119,14 +120,22 @@ class _AkScreenState extends State<AkScreen> {
     });
   }
 
-  Future<void> measure(AkCase c) async {
-    if (busy || waitSeconds > 0 || widget.log.first(c) != null) return;
+  bool running = false;
+  bool stopRequested = false;
+  bool retryable = false;
+  int countdown = 0;
+
+  Future<void> runRemaining() async {
+    if (busy || running || waitSeconds > 0 || warning != null) return;
+    final pending = cases.where((c) => widget.log.first(c) == null).toList();
+    if (pending.isEmpty) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
-        title: Text('${c.id} örneğini gönder'),
-        content: const Text(
-          'Yalnızca bu kurgusal cümle Google Gemini’ye gönderilir. Ücretsiz hizmette metin model geliştirmede kullanılabilir. Ölçüm bu cihazda saklanır.',
+        scrollable: true,
+        title: const Text('Kalan örnekleri sırayla ölç'),
+        content: Text(
+          'Eksik ${pending.length} kurgusal cümle tek tek Google Gemini’ye gönderilir. Ücretsiz hizmette metinler model geliştirmede kullanılabilir. Sonuçlar cihazda saklanır.\n\nSonuçsuz örnekler için en fazla 12 ek istek yapılabilir. Tamamlananlar tekrar gönderilmez. İstediğin an durdurabilirsin.',
         ),
         actions: [
           TextButton(
@@ -135,12 +144,82 @@ class _AkScreenState extends State<AkScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(d, true),
-            child: const Text('18 yaşını doldurdum, gönder'),
+            child: const Text('18 yaşını doldurdum, başlat'),
           ),
         ],
       ),
     );
-    if (!mounted || ok != true || busy || widget.log.first(c) != null) return;
+    if (!mounted || ok != true || busy || running) return;
+    setState(() {
+      running = true;
+      stopRequested = false;
+    });
+    final limit = pending.length + 12;
+    try {
+      for (var i = 0; i < pending.length && i < limit; i++) {
+        if (!mounted || stopRequested || warning != null) break;
+        final item = pending[i];
+        if (widget.log.first(item) != null) continue;
+        final idx = cases.indexOf(item);
+        if (scroll.hasClients) scroll.jumpTo(0);
+        setState(() => index = idx);
+        await measure(item, inQueue: true);
+        if (!mounted ||
+            stopRequested ||
+            warning != null ||
+            remainingToday == 0 ||
+            daily) {
+          break;
+        }
+        if (widget.log.first(item) == null) {
+          if (!retryable) break;
+          if (pending.where((x) => x == item).length < 3) pending.add(item);
+        }
+        if (i + 1 == pending.length || i + 1 == limit) break;
+        // Leave at least 13 s after a reply, even when the server has no cooldown.
+        for (int left = 13; left > 0 || waitSeconds > 0; left--) {
+          if (!mounted || stopRequested) return;
+          setState(() => countdown = left > waitSeconds ? left : waitSeconds);
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
+        if (mounted) setState(() => countdown = 0);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          running = false;
+          countdown = 0;
+        });
+      }
+    }
+  }
+
+  Future<void> measure(AkCase c, {bool inQueue = false}) async {
+    if (busy || waitSeconds > 0 || widget.log.first(c) != null) return;
+    final ok =
+        inQueue ||
+        (await showDialog<bool>(
+              context: context,
+              builder: (d) => AlertDialog(
+                title: Text('${c.id} örneğini gönder'),
+                content: const Text(
+                  'Yalnızca bu kurgusal cümle Google Gemini’ye gönderilir. Ücretsiz hizmette metin model geliştirmede kullanılabilir. Ölçüm bu cihazda saklanır.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(d, false),
+                    child: const Text('Vazgeç'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(d, true),
+                    child: const Text('18 yaşını doldurdum, gönder'),
+                  ),
+                ],
+              ),
+            ) ==
+            true);
+    if (!mounted || !ok || busy || widget.log.first(c) != null) return;
+    retryable = false;
     final cancel = Completer<void>();
     setState(() {
       busy = true;
@@ -170,7 +249,11 @@ class _AkScreenState extends State<AkScreen> {
       }
       nextDelay = 15;
       updateQuota(PilotQuota.read(reply.data['quota']));
-      reference = akReference(reply.data, v2: widget.log.v2);
+      reference = akReference(
+        reply.data,
+        v2: widget.log.v2,
+        paired: widget.log.paired,
+      );
       final check = reply.data['validation'] as Map;
       actual = akFields(
         reply.draft,
@@ -179,6 +262,7 @@ class _AkScreenState extends State<AkScreen> {
       );
     } on SearchIssue catch (e) {
       updateQuota(e.quota, overloaded: e.overloaded);
+      retryable = e.overloaded || e.quota?.daily == false || e.invalidDraft;
       failure = e.message;
     } on TimeoutException {
       failure = '30 saniyede yanıt alınamadı.';
@@ -230,7 +314,7 @@ class _AkScreenState extends State<AkScreen> {
     final lastError = errors.where((e) => e['id'] == c.id).lastOrNull;
     final complete = log.completed == cases.length;
     return PopScope(
-      canPop: !busy,
+      canPop: !busy && !running,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Arama ölçümü'),
@@ -238,7 +322,11 @@ class _AkScreenState extends State<AkScreen> {
             Padding(
               padding: const EdgeInsets.only(right: 18),
               child: Text(
-                widget.log.v2 ? 'AK-36 v2' : 'AK-36',
+                log.paired
+                    ? '100 · v3'
+                    : widget.log.v2
+                    ? 'AK-36 v2'
+                    : 'AK-36',
                 style: const TextStyle(
                   color: CelebrationTheme.berry,
                   fontWeight: FontWeight.bold,
@@ -260,30 +348,71 @@ class _AkScreenState extends State<AkScreen> {
                       padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
                       children: [
                         Text(
-                          '${log.completed} / 20 tamamlandı',
+                          '${log.completed} / ${cases.length} tamamlandı',
                           style: CelebrationTheme.heading.copyWith(
                             fontSize: 26,
                           ),
                         ),
                         const SizedBox(height: 10),
                         LinearProgressIndicator(
-                          value: log.completed / 20,
+                          value: log.completed / cases.length,
                           borderRadius: BorderRadius.circular(6),
                           minHeight: 6,
                           backgroundColor: CelebrationTheme.peach,
                         ),
                         const SizedBox(height: 10),
-                        Text(
-                          '${log.correct} tam doğru  ·  ${errors.length} sonuçsuz deneme',
-                          style: const TextStyle(color: CelebrationTheme.muted),
-                        ),
-                        Text(
-                          complete
-                              ? (log.correct >= 18
-                                    ? '18 doğru hedefine ulaşıldı.'
-                                    : '18 doğru hedefine ulaşılamadı.')
-                              : 'Hedef en az 18 tam doğru.',
-                        ),
+                        if (log.paired) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  log.completed == 0
+                                      ? 'Gemini  —'
+                                      : 'Gemini  ${log.correct}/${log.completed}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: CelebrationTheme.berry,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  log.completed == 0
+                                      ? 'Cihazda  —'
+                                      : 'Cihazda  ${log.localCorrect}/${log.completed}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: CelebrationTheme.sage,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            'Tam doğru / eşleşen örnek  ·  ${errors.length} sonuçsuz deneme',
+                            style: const TextStyle(
+                              color: CelebrationTheme.muted,
+                            ),
+                          ),
+                          if (log.completed == 0)
+                            const Text(
+                              '30 geliştirici cümlesi ve 70 yapay zekâ örneği aynı 11 alanda karşılaştırılır.',
+                            ),
+                        ] else ...[
+                          Text(
+                            '${log.correct} tam doğru  ·  ${errors.length} sonuçsuz deneme',
+                            style: const TextStyle(
+                              color: CelebrationTheme.muted,
+                            ),
+                          ),
+                          Text(
+                            complete
+                                ? (log.correct >= 18
+                                      ? '18 doğru hedefine ulaşıldı.'
+                                      : '18 doğru hedefine ulaşılamadı.')
+                                : 'Hedef en az 18 tam doğru.',
+                          ),
+                        ],
                         if (complete &&
                             first != null &&
                             first['diff'].isNotEmpty) ...[
@@ -298,6 +427,31 @@ class _AkScreenState extends State<AkScreen> {
                           const Text(
                             'Yeniden denemek ilk puanı değiştirmez.',
                             style: TextStyle(color: CelebrationTheme.muted),
+                          ),
+                        ],
+                        if (log.paired && !complete && !running)
+                          OutlinedButton.icon(
+                            onPressed:
+                                busy || waitSeconds > 0 || warning != null
+                                ? null
+                                : runRemaining,
+                            icon: const Icon(Icons.playlist_play),
+                            label: Text(
+                              'Kalan ${cases.length - log.completed} örneği sırayla ölç',
+                            ),
+                          ),
+                        if (running) ...[
+                          if (countdown > 0)
+                            Text('Sıradaki gönderim için $countdown sn'),
+                          OutlinedButton(
+                            onPressed: stopRequested
+                                ? null
+                                : () => setState(() => stopRequested = true),
+                            child: Text(
+                              stopRequested
+                                  ? 'Sıra durduruluyor…'
+                                  : 'Sırayı durdur',
+                            ),
                           ),
                         ],
                         if (remainingToday != null)
@@ -327,7 +481,7 @@ class _AkScreenState extends State<AkScreen> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Text(
-                                  '${c.id}   ·   ${c.group}',
+                                  '${c.id}   ·   ${c.group}${c is PairedCase && c.source == "developer" ? " · Geliştirici" : ""}',
                                   style: const TextStyle(
                                     color: CelebrationTheme.berry,
                                     fontWeight: FontWeight.bold,
@@ -379,7 +533,10 @@ class _AkScreenState extends State<AkScreen> {
                               ),
                           ] else ...[
                             FilledButton.icon(
-                              onPressed: warning == null && waitSeconds == 0
+                              onPressed:
+                                  !running &&
+                                      warning == null &&
+                                      waitSeconds == 0
                                   ? () => measure(c)
                                   : null,
                               icon: const Icon(
@@ -390,7 +547,7 @@ class _AkScreenState extends State<AkScreen> {
                             ),
                             const SizedBox(height: 10),
                             const Text(
-                              'Tek seferde bir cümle gönderilir. Dakikada en fazla 5, günde 50 istek. İlk kullanılabilir taslak puanlanır.',
+                              'Tek seferde bir cümle gönderilir. Dakikada en fazla 5 istek. İlk kullanılabilir taslak puanlanır.',
                               style: TextStyle(
                                 color: CelebrationTheme.muted,
                                 height: 1.4,
@@ -398,8 +555,32 @@ class _AkScreenState extends State<AkScreen> {
                             ),
                           ],
                         ] else ...[
-                          _Comparison(first),
-                          if (first['diff'].isNotEmpty)
+                          if (log.paired) ...[
+                            if (!complete && !running)
+                              FilledButton.icon(
+                                onPressed: busy
+                                    ? null
+                                    : () => move(
+                                        cases.indexWhere(
+                                              (x) => log.first(x) == null,
+                                            ) -
+                                            index,
+                                      ),
+                                icon: const Icon(Icons.arrow_forward),
+                                label: const Text('Sıradaki ölçülmemiş örnek'),
+                              ),
+                            const SizedBox(height: 12),
+                            const Text('Gemini'),
+                            _Comparison(first),
+                            const Divider(height: 28),
+                            const Text('Cihazda · kural tabanlı'),
+                            _Comparison({
+                              ...first['local'] as Fields,
+                              'expected': first['expected'],
+                            }),
+                          ] else
+                            _Comparison(first),
+                          if (!log.paired && first['diff'].isNotEmpty)
                             if (log.correction(c) != null)
                               const Text(
                                 'Düzeltme ayrıca kaydedildi. İlk puan korundu.',
@@ -421,13 +602,15 @@ class _AkScreenState extends State<AkScreen> {
                     children: [
                       IconButton(
                         tooltip: 'Önceki örnek',
-                        onPressed: busy || index == 0 ? null : () => move(-1),
+                        onPressed: busy || running || index == 0
+                            ? null
+                            : () => move(-1),
                         icon: const Icon(Icons.arrow_back_rounded),
                       ),
-                      Text('Örnek ${index + 1} / 20'),
+                      Text('Örnek ${index + 1} / ${cases.length}'),
                       IconButton(
                         tooltip: 'Sonraki örnek',
-                        onPressed: busy || index + 1 == cases.length
+                        onPressed: busy || running || index + 1 == cases.length
                             ? null
                             : () => move(1),
                         icon: const Icon(Icons.arrow_forward_rounded),
@@ -525,9 +708,12 @@ class _Comparison extends StatelessWidget {
             ),
             for (final k in [
               ...diff.cast<String>(),
-              ...labels.keys.where((k) => !diff.contains(k)),
+              ...labels.keys.where(
+                (k) => record['expected'].containsKey(k) && !diff.contains(k),
+              ),
             ])
               if (diff.contains(k) ||
+                  !record['expected'].containsKey('flags') ||
                   !['outside', 'timeReview', 'budgetReview'].contains(k) ||
                   record['actual'][k] == true)
                 TableRow(

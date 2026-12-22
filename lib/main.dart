@@ -5,10 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'design/celebration_theme.dart';
 import 'dev/booking_preparation_preview.dart';
+import 'dev/calendar_customer_demo.dart';
 import 'dev/operations_preview.dart';
 import 'dev/venue_calendar_preview.dart';
 import 'features/auth/auth_session_controller.dart';
@@ -30,6 +32,7 @@ import 'features/venues/data/venue_calendar_repository.dart';
 import 'features/venues/venue_calendar_screen.dart';
 import 'features/venues/venue_catalog_screen.dart';
 import 'features/venues/venue_detail_screen.dart';
+import 'features/venues/venue_selection_summary.dart';
 
 Future<void> main() => startBitirmeApp();
 
@@ -61,9 +64,7 @@ Future<void> startBitirmeApp({PhoneVerificationGateway? phoneDemo}) async {
   }
 
   try {
-    // The development callback is registered only in the debug manifest.
-    final appLinks =
-        kDebugMode && defaultTargetPlatform == TargetPlatform.android
+    final appLinks = defaultTargetPlatform == TargetPlatform.android
         ? AppLinks()
         : null;
     final storage = SecureSessionStorage(projectRef: projectRef);
@@ -80,9 +81,7 @@ Future<void> startBitirmeApp({PhoneVerificationGateway? phoneDemo}) async {
     runApp(
       MyApp(
         venueCatalog: VenueCatalogRepository(sdk.client),
-        extract: kDebugMode && const bool.fromEnvironment('GEMINI_PILOT')
-            ? GeminiSearch(sdk.client).extract
-            : null,
+        extract: GeminiSearch(sdk.client).extract,
         venueCalendarRepository: VenueCalendarRepository(sdk.client),
         profileRepository: ProfileRepository(sdk.client),
         reservationRepository: ReservationRpcRepository(sdk.client),
@@ -192,8 +191,6 @@ class _MyAppState extends State<MyApp> {
           return VenueCatalogScreen(
             loadVenues: repository.listIzmitVenues,
             extract: widget.extract,
-            enableAiSearchProbe:
-                kDebugMode && const bool.fromEnvironment('AI_SEARCH_PROBE'),
             accountPanel: authSession == null
                 ? null
                 : SessionPanel(
@@ -210,6 +207,12 @@ class _MyAppState extends State<MyApp> {
                             session: authSession,
                             ownerId: ownerId,
                             repository: calendar,
+                            customerView: CalendarCustomerDemo.enabled
+                                ? (
+                                    venueId: CalendarCustomerDemo.venueId,
+                                    build: (day) => CalendarCustomerDemo(day),
+                                  )
+                                : null,
                             preview:
                                 kDebugMode &&
                                     const bool.fromEnvironment(
@@ -322,7 +325,11 @@ class _MyAppState extends State<MyApp> {
                 widget.authSession == null || widget.profileRepository == null
                 ? '/'
                 : null,
-            builder: (context, _) => BookingAccountScreen(
+            builder: (context, state) => BookingAccountScreen(
+              selectionSummary: switch (state.extra) {
+                final VenueBookingPlan plan => VenueSelectionSummary(plan),
+                _ => null,
+              },
               controller: widget.authSession!,
               repository: widget.profileRepository!,
               openProfile: () => context.pushNamed<void>(_profileRoute),
@@ -352,9 +359,10 @@ class _MyAppState extends State<MyApp> {
                         openServerReview: _confirmation == null
                             ? null
                             : _openServerReview,
-                        open: (context) =>
+                        open: (context, plan) =>
                             context.pushNamed<BookingReviewContact>(
                               _bookingAccountRoute,
+                              extra: plan,
                             ),
                       ),
               );
@@ -393,6 +401,10 @@ class _MyAppState extends State<MyApp> {
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
       theme: CelebrationTheme.light(),
+      builder: (_, child) => ListenableProvider<AuthSessionController?>.value(
+        value: widget.authSession,
+        child: child!,
+      ),
       routerConfig: _router,
     );
   }
